@@ -29,14 +29,18 @@ function ClockPanel({ g, go }) {
   const [now, setNow] = useState(Date.now());
   const alerted = useRef({});
   const clock = g.clock || {};
-  const lenS = clock.len || ((s.team.settings || {}).periodMin || 6) * 60;
+  const lg = leagueNow(), apGame = !!lg.grade && CC.allPlayFits(g);
+  const lenS = clock.len || (apGame ? lg.qMin : ((s.team.settings || {}).periodMin || 6)) * 60;
   const running = !!clock.run;
   useEffect(() => { if (!running) return; const t = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(t); }, [running]);
   const el = CCP.clockElapsed(clock, running ? now : Date.now());
   const spq = g.spq || 2, N = CC.nShifts(g), cur = Math.min(g.cur || 0, N - 1), q = Math.floor(cur / spq), part = cur - q * spq;
   const periods = g.quarters || 4, pname = periods === 2 ? 'Half ' : 'Q';
+  // All-Play quarters sub at the first dead ball once the midpoint plus 15 seconds is left.
+  const apQ = apGame && CC.isAllPlayShift(g, q * spq);
+  const subAt = (j) => (lenS * 1000 * j) / spq - (apQ ? 15000 : 0);
   let due = null;
-  for (let j = 1; j < spq; j++) if (el >= (lenS * 1000 * j) / spq && part < j) { due = { kind: 'sub', key: q + ':' + j }; break; }
+  for (let j = 1; j < spq; j++) if (el >= subAt(j) && part < j) { due = { kind: 'sub', key: q + ':' + j }; break; }
   const over = el >= lenS * 1000;
   if (over && !due) due = { kind: 'end', key: q + ':end' };
   useEffect(() => { if (due && running && !alerted.current[due.key]) { alerted.current[due.key] = true; beep(); } });
@@ -46,7 +50,7 @@ function ClockPanel({ g, go }) {
   function reset() { alerted.current = {}; setClock({ len: lenS, el: 0, run: null }); }
   function setLen(min) { Store.change((st) => { st.team.settings = { ...(st.team.settings || {}), periodMin: min }; }, ['team']); setClock({ len: min * 60, el: clock.el || 0, run: clock.run || null }); }
   function nextPeriod() { alerted.current = {}; Store.change((st) => { const gg = st.games[g.id]; gg.cur = Math.min(N - 1, (q + 1) * spq); gg.clock = { len: lenS, el: 0, run: null }; }, [g.id]); }
-  const marks = []; for (let j = 1; j < spq; j++) marks.push(j / spq);
+  const marks = []; for (let j = 1; j < spq; j++) marks.push(subAt(j) / (lenS * 1000));
   const pct = Math.min(1, el / (lenS * 1000));
   return html`<div class=${'panel clock-panel' + (due ? ' due' : '')}>
     <div class="clock-row">
@@ -61,10 +65,54 @@ function ClockPanel({ g, go }) {
         <label class="field compact"><span class="sr">Period length</span><select id="clock-len" value=${Math.round(lenS / 60)} onChange=${(e) => setLen(+e.target.value)}>${[4, 5, 6, 7, 8, 10, 12].map((m) => html`<option value=${m}>${m} min ${periods === 2 ? 'halves' : 'quarters'}</option>`)}</select></label>
       </div>
     </div>
-    ${due && due.kind === 'sub' ? html`<div class="due-banner"><b>Time to sub!</b> Midpoint of ${pname}${q + 1}.</div>` : null}
+    ${due && due.kind === 'sub' ? (apQ ? html`<div class="due-banner"><b>All-Play sub at the next dead ball.</b> The ref stops play. You get 30 seconds with the players going in, then they all report to the table.</div>`
+      : html`<div class="due-banner"><b>Time to sub!</b> Midpoint of ${pname}${q + 1}.</div>`) : null}
     ${due && due.kind === 'end' ? html`<div class="due-banner"><b>End of ${pname}${q + 1}.</b> ${q + 1 < periods ? html`<button class="btn primary" onClick=${nextPeriod}>Start ${pname}${q + 2} lineup</button>` : 'That’s the game!'}</div>` : null}
     ${!(due && due.kind === 'end') ? html`<${ChangeCard} g=${g} onChange=${() => go(Math.min(N - 1, cur + 1))} />` : null}
-    <p class="small muted">The clock beeps at the midpoint and the end of each period. Pause it when the ref stops play.</p>
+    <p class="small muted">${apGame ? `In Q1 and Q3 the clock beeps when ${subMark(CC.leagueOf(leagueKey()))} is left, for the All-Play sub. It also beeps at the midpoint of Q2 and Q4 and at the end of each quarter.` : 'The clock beeps at the midpoint and the end of each period.'} Pause it when the ref stops play.</p>
+  </div>`;
+}
+
+/* ---------- All-Play on game day ---------- */
+function apLive(g) {
+  if (!leagueNow().grade || !CC.allPlayFits(g)) return null;
+  const cur = Math.min(g.cur || 0, CC.nShifts(g) - 1);
+  const c = apCheck(g, { useActual: true, upTo: cur });
+  return c.applies ? { ...c, cur } : null;
+}
+// Anyone short after Q3 starts Q4 and plays until the missing half-periods are made up.
+function putInQ4(g, need) {
+  const k = onCourtOf(g);
+  const totals = CC.shiftCounts(g, presentOf(g), true);
+  Store.change((st) => {
+    const gg = st.games[g.id];
+    [6, 7].forEach((s, idx) => {
+      const req = Object.keys(need).filter((id) => need[id] > idx);
+      if (!req.length) return;
+      const rest = CC.lineupOf(gg, s).filter((id) => !req.includes(id)).sort((a, b) => (totals[a] || 0) - (totals[b] || 0));
+      gg.shifts[s].actual = req.concat(rest.slice(0, Math.max(0, k - req.length))).slice(0, k);
+    });
+  }, [g.id]);
+  toast('Q4 lineup updated for the All-Play make-up.');
+}
+function AllPlayTracker({ g }) {
+  const live = apLive(g);
+  if (!live || g.status === 'final') return null;
+  const byId = rosterById();
+  const present = presentOf(g);
+  const afterQ3 = live.cur >= 5;
+  const short = present.filter((id) => live.counts[id] < live.min);
+  const need = {}; short.forEach((id) => { need[id] = live.min - live.counts[id]; });
+  const inQ4 = (id) => CC.lineupOf(g, 6).includes(id) && (need[id] < 2 || CC.lineupOf(g, 7).includes(id));
+  const missing = short.filter((id) => !inQ4(id));
+  const one = short.length === 1;
+  return html`<div class="panel">
+    <div class="panel-head"><h2>All-Play</h2><span class="small muted">Half-periods in Q1 and Q3, counting who's on the court now. Minimum ${live.min}.</span></div>
+    <div class="ap-track">${present.map((id) => html`<span class=${'ap-chip ' + (live.counts[id] >= live.min ? 'met' : afterQ3 ? 'short' : '')}><${Avatar} p=${byId[id]} size=${24} />${byId[id].name} <span class="n">${live.counts[id]}/${live.min}</span></span>`)}</div>
+    ${afterQ3 && short.length ? html`<div class="ap-warn">
+      <div><b>Q4 make-up:</b> ${namesList(short)} ${one ? 'is' : 'are'} short of the minimum, so ${one ? 'she' : 'they'} must start Q4 and play until it's made up${short.some((id) => need[id] > 1) ? ' (2 short means both halves of Q4)' : ''}.</div>
+      ${missing.length ? html`<button class="btn primary" onClick=${() => putInQ4(g, need)}>Put ${one ? 'her' : 'them'} in the Q4 lineup</button>` : html`<span class="small"><${Icon} name="check" size=${14} /> Already in the Q4 lineup.</span>`}
+    </div>` : null}
   </div>`;
 }
 

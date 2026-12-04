@@ -30,6 +30,15 @@ function LiveTab({ gameId, setGameId, openHuddle, openPlayHuddle }) {
     setSel(null);
   }
   function go(i) { Store.change((st) => { st.games[g.id].cur = i; if (st.games[g.id].status === 'plan') st.games[g.id].status = 'live'; }, [g.id]); setSel(null); }
+  const apSub = subOut && !!apLive(g) && CC.isAllPlayShift(g, cur);
+  const outStr = subOut ? CC.strength(byId[subOut]) : 0;
+  const okBench = apSub ? bench.filter((id) => CC.strength(byId[id]) <= outStr + 1e-9) : bench;
+  const strongBench = apSub ? bench.filter((id) => CC.strength(byId[id]) > outStr + 1e-9) : [];
+  function playWith4() {
+    Store.change((st) => { const t = st.games[g.id].shifts[cur]; t.actual = CC.lineupOf(st.games[g.id], cur).filter((x) => x !== subOut); }, [g.id]);
+    toast('Playing with 4. ' + byId[subOut].name + ' is out.');
+    setSubOut(null);
+  }
   function doSub(inId) {
     Store.change((st) => { const t = st.games[g.id].shifts[cur]; const l = CC.lineupOf(st.games[g.id], cur).slice(); const i = l.indexOf(subOut); if (i >= 0) l[i] = inId; else l.push(inId); t.actual = l; }, [g.id]);
     toast(byId[inId].name + ' in for ' + byId[subOut].name);
@@ -54,6 +63,7 @@ function LiveTab({ gameId, setGameId, openHuddle, openPlayHuddle }) {
       <button class="btn big-act" onClick=${() => openHuddle(g.id, cur)}><${Icon} name="full" /> Where to stand</button>
     </div>
     ${g.status !== 'final' ? html`<${ClockPanel} g=${g} go=${go} />` : null}
+    <${AllPlayTracker} g=${g} />
     <div class="live-grid">
       <div class="panel">
         <div class="panel-head"><h2>On the court</h2><button class="btn small" onClick=${() => openHuddle(g.id, cur)}><${Icon} name="full" /> Show the team</button></div>
@@ -78,7 +88,12 @@ function LiveTab({ gameId, setGameId, openHuddle, openPlayHuddle }) {
         : html`<button class="btn" onClick=${() => Store.change((st) => { st.games[g.id].status = 'live'; }, [g.id])}>Reopen game</button><a class="btn primary" href="#review">See the review</a>`}
     </div>
     <${Dialog} open=${!!subOut} onClose=${() => setSubOut(null)} title=${subOut ? 'Who goes in for ' + byId[subOut].name + '?' : ''}>
-      <div class="sub-grid">${bench.map((id) => html`<button class="attend-btn on" onClick=${() => doSub(id)}><${Avatar} p=${byId[id]} size=${36} /><span>${byId[id].name}</span></button>`)}</div>
+      ${apSub ? html`<p class="ap-note"><b>All-Play half:</b> subs only for injury or illness, not foul trouble. The player going in can't be stronger than ${byId[subOut].name}. If nobody fits, play with 4.</p>` : null}
+      ${apSub && okBench.length ? html`<p class="sub-head">Rated the same or lower</p>` : null}
+      <div class="sub-grid">${okBench.map((id) => html`<button class="attend-btn on" onClick=${() => doSub(id)}><${Avatar} p=${byId[id]} size=${36} /><span>${byId[id].name}</span></button>`)}</div>
+      ${strongBench.length ? html`<p class="sub-head">Rated stronger than ${byId[subOut].name}, so not allowed in an All-Play half</p>
+        <div class="sub-grid">${strongBench.map((id) => html`<button class="attend-btn on stronger" onClick=${() => doSub(id)}><${Avatar} p=${byId[id]} size=${36} /><span>${byId[id].name}</span></button>`)}</div>` : null}
+      ${apSub ? html`<button class="btn" onClick=${playWith4}>Play with 4</button>` : null}
       ${!bench.length ? html`<p class="muted">Everyone who's here is already on the court.</p>` : null}
       <p class="small muted">The sub only changes this shift. Stats for the rest of the shift go to the new group.</p>
     </${Dialog}>
