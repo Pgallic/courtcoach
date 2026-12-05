@@ -146,6 +146,7 @@ function PlayerCard({ id, onClose }) {
     <div class="tcard">
       <div class="tcard-top"><span class="tcard-num display">${p.number}</span><${Avatar} p=${p} size=${120} /><span class="tcard-team">${s.team.name}</span></div>
       <h2 class="tcard-name display">${p.name}</h2>
+      ${CC.posOf(p).length ? html`<p class="tcard-pos">${CC.POSITIONS.filter((q) => CC.posOf(p).includes(q.k)).map((q) => q.name + ' (' + q.nums + ')').join(' · ')}</p>` : null}
       <div class="tcard-power"><span class="eyebrow">Superpower</span><b>${CC.SUPERPOWER[top]}</b></div>
       ${line ? html`<div class="tcard-stats">${[['Points', line.pts], ['Rebounds', line.reb], ['Steals', line.stl], ['Assists', line.ast], ['Hustle', line.hus]].map(([l, v]) => html`<div><b class="display">${v}</b><span>${l}</span></div>`)}</div>` : null}
       ${grew.length ? html`<p class="tcard-grew">Getting better at <b>${grew.join(', ')}</b></p>` : null}
@@ -169,13 +170,25 @@ function loadJsPDF() {
   });
   return jsPDFLoading;
 }
-function avatarJPEG(id) {
+async function avatarJPEG(id, number) {
+  const L = jerseyLayout(id, number);
+  if (L && document.fonts) { try { await document.fonts.load('900 40px "Big Shoulders Display"'); } catch (e) { /* fall back to a system font */ } }
   return new Promise((res) => {
-    const img = new Image(); img.onload = () => { const c = document.createElement('canvas'); c.width = c.height = 96; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 96, 96); x.drawImage(img, 0, 0, 96, 96); res(c.toDataURL('image/jpeg', 0.85)); };
+    const img = new Image(); img.onload = () => {
+      const c = document.createElement('canvas'); c.width = c.height = 96; const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, 96, 96); x.drawImage(img, 0, 0, 96, 96);
+      if (L) {
+        const k = 96 / 176, { a, n, fs, squeeze } = L;
+        x.save(); x.translate(a.cx * k, a.base * k); x.scale(squeeze, 1);
+        x.font = `900 ${fs * k}px "Big Shoulders Display", "Arial Narrow", sans-serif`; x.textAlign = 'center'; x.textBaseline = 'alphabetic';
+        if (a.stroke) { x.lineJoin = 'round'; x.lineWidth = 1.8 * k; x.strokeStyle = a.stroke; x.strokeText(n, 0, 0); }
+        x.fillStyle = a.fill; x.fillText(n, 0, 0); x.restore();
+      }
+      res(c.toDataURL('image/jpeg', 0.85));
+    };
     img.onerror = () => res(null); img.src = AVATARS[id] || AVATARS['girl-1'];
   });
 }
-async function exportPlanPDF(g) {
+async function exportPlanPDF(g, mode) {
   const dl = window.claude ? await window.claude.use('downloads').catch(() => null) : null;
   if (!dl) throw new Error('Downloads are not available in this view. Open the page on claude.ai to print.');
   const JsPDF = await loadJsPDF();
@@ -183,36 +196,106 @@ async function exportPlanPDF(g) {
   const W = 612, H = 792, M = 36;
   const byId = rosterById();
   const present = (g.present || []).filter((id) => byId[id]);
-  const imgs = {}; for (const id of present) imgs[id] = await avatarJPEG(byId[id].avatarId);
+  const imgs = {}; for (const id of present) imgs[id] = await avatarJPEG(byId[id].avatarId, byId[id].number);
   const N = CC.nShifts(g), spq = g.spq || 2;
   const ink = [17, 28, 51], orange = [236, 106, 30], blue = [44, 103, 214], grey = [110, 120, 140];
+  const title = Store.s.team.name + ' ' + vsAt(g) + ' ' + g.opponent;
+  const when = fmtDate(g.date) + (g.time ? '  ·  ' + fmtTime(g.time) : '') + '  ·  ' + (g.home === false ? 'Away' : 'Home') + (g.venue ? '  ·  ' + g.venue : '');
   function header(sub) {
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(20); doc.setTextColor(...ink); doc.text(Store.s.team.name + ' vs ' + g.opponent, M, M + 14);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(11); doc.setTextColor(...grey); doc.text(fmtDate(g.date) + (sub ? '  ·  ' + sub : ''), M, M + 32);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(18); doc.setTextColor(...ink); doc.text(fitText(title, W - 2 * M), M, M + 12);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10); doc.setTextColor(...grey); doc.text(fitText(when + (sub ? '  ·  ' + sub : ''), W - 2 * M), M, M + 28);
   }
-  // Page 1: rotation overview
-  header('Rotation');
-  const top = M + 56, nameW = 130, cw = Math.min(46, (W - 2 * M - nameW - 50) / N), rh = 24;
-  doc.setFontSize(10); doc.setFont('helvetica', 'bold'); doc.setTextColor(...ink);
-  for (let i = 0; i < N; i++) doc.text(CC.shiftLabel(g, i), M + nameW + i * cw + cw / 2, top, { align: 'center' });
-  doc.text('Shifts', M + nameW + N * cw + 22, top, { align: 'center' });
-  const counts = CC.shiftCounts(g, present, false);
-  present.forEach((id, r) => {
-    const y = top + 12 + r * rh;
-    if (r % 2 === 0) { doc.setFillColor(243, 245, 248); doc.rect(M, y, nameW + N * cw + 44, rh, 'F'); }
-    doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...ink);
-    doc.text('#' + byId[id].number + '  ' + byId[id].name, M + 6, y + 16);
-    for (let i = 0; i < N; i++) {
-      const cx = M + nameW + i * cw + cw / 2;
-      if (i % spq === 0) { doc.setDrawColor(200, 206, 216); doc.line(M + nameW + i * cw, y, M + nameW + i * cw, y + rh); }
-      if ((g.shifts[i].lineup || []).includes(id)) { doc.setFillColor(...ink); doc.circle(cx, y + rh / 2, 6, 'F'); }
+  function fitText(t, w) { t = String(t || ''); if (doc.getTextWidth(t) <= w) return t; while (t.length > 1 && doc.getTextWidth(t + '…') > w) t = t.slice(0, -1); return t.trimEnd() + '…'; }
+
+  const ap = apCheck(g), apOn = ap.applies;
+  const periods = g.quarters || 4, pname = periods === 2 ? 'H' : 'Q';
+  /* ---------- Coach sheet: one page. Every shift as a group of players, then a player table. ---------- */
+  if (mode === 'coach') {
+  header('Coach sheet');
+  // Identical lineups share a group letter.
+  const groupOf = {}, letters = []; let nextL = 0;
+  for (let i = 0; i < N; i++) { const key = (g.shifts[i].lineup || []).slice().sort().join('|'); if (!key) continue; if (!groupOf[key]) groupOf[key] = String.fromCharCode(65 + nextL++); letters[i] = groupOf[key]; }
+  const gap = 8, gx = (W - 2 * M - gap * (spq - 1)) / spq;
+  let gy = M + 50;
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...ink); doc.text('Rotation by group', M, gy); gy += 6;
+  const boxH = Math.min(106, (424 - gap * (periods - 1)) / periods), rowsPer = Math.max(5, onCourtOf(g)), lh = Math.min(11.6, (boxH - 48) / rowsPer);
+  // A write-in stat grid for each player: points, steals, jump balls, rebounds, assists.
+  const STATS = ['Pts', 'Stl', 'JB', 'Reb', 'Ast'];
+  for (let i = 0; i < N; i++) {
+    const q = Math.floor(i / spq), j = i % spq, bx = M + j * (gx + gap), by = gy + q * (boxH + gap);
+    const isAPs = apOn && CC.isAllPlayShift(g, i);
+    doc.setDrawColor(200, 206, 216); doc.setLineWidth(0.8);
+    doc.setFillColor(...(isAPs ? [255, 244, 236] : [246, 247, 250])); doc.roundedRect(bx, by, gx, boxH, 4, 4, 'FD');
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(...ink);
+    doc.text(CC.shiftLabel(g, i, true), bx + 7, by + 13);
+    if (letters[i]) { doc.setTextColor(...blue); doc.text('Group ' + letters[i], bx + gx - 7, by + 13, { align: 'right' }); }
+    if (isAPs) { doc.setFontSize(7); doc.setTextColor(...orange); doc.text('ALL-PLAY', bx + 7 + doc.getTextWidth(CC.shiftLabel(g, i, true)) * 10 / 7 + 6, by + 13); }
+    const lu = (g.shifts[i].lineup || []).filter((id) => byId[id]);
+    const rows = lu.slice().sort((a, b) => (parseInt(byId[a].number, 10) || 0) - (parseInt(byId[b].number, 10) || 0));
+    const cellW = Math.min(28, (gx * 0.56 - 7) / STATS.length), gridX = bx + gx - 7 - cellW * STATS.length, top = by + 26;
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(6.5); doc.setTextColor(...grey);
+    STATS.forEach((st, k) => doc.text(st, gridX + k * cellW + cellW / 2, top - 3, { align: 'center' }));
+    doc.setDrawColor(190, 198, 210); doc.setLineWidth(0.5);
+    for (let r = 0; r < rowsPer; r++) {
+      const y0 = top + r * lh, base = y0 + lh * 0.72, id = rows[r];
+      doc.setFillColor(255, 255, 255); doc.rect(gridX, y0, cellW * STATS.length, lh, 'FD');
+      for (let k = 1; k < STATS.length; k++) doc.line(gridX + k * cellW, y0, gridX + k * cellW, y0 + lh);
+      if (id) {
+        doc.setFontSize(8.5); doc.setFont('helvetica', 'bold'); doc.setTextColor(...ink);
+        doc.text('#' + byId[id].number, bx + 7, base);
+        doc.text(fitText(byId[id].name, gridX - bx - 7 - 30), bx + 7 + 24, base);
+      } else { doc.line(bx + 7, y0 + lh - 2, gridX - 6, y0 + lh - 2); }
     }
-    doc.setFont('helvetica', 'normal'); doc.text(String(counts[id]), M + nameW + N * cw + 22, y + 16, { align: 'center' });
+    doc.setFontSize(7.5); doc.setFont('helvetica', 'normal'); doc.setTextColor(...grey);
+    const prev = i ? (g.shifts[i - 1].lineup || []) : null;
+    const change = !prev ? 'Starters' : (() => { const inn = lu.filter((x) => !prev.includes(x)).map((x) => byId[x].name), out = prev.filter((x) => byId[x] && !lu.includes(x)).map((x) => byId[x].name); return !inn.length ? 'No change' : inn.length >= lu.length ? 'Whole group changes' : 'In: ' + inn.join(', ') + '   Out: ' + out.join(', '); })();
+    if (lu.length) doc.text(fitText(change, gx - 14), bx + 7, by + boxH - (g.shifts[i].note ? 12 : 4));
+    if (g.shifts[i].note) { doc.setTextColor(...ink); doc.text(fitText('Note: ' + g.shifts[i].note, gx - 14), bx + 7, by + boxH - 4); }
+  }
+  // Player table
+  let ty = gy + periods * (boxH + gap) + 12;
+  const counts = CC.shiftCounts(g, present, false);
+  const order = present.slice().sort((a, b) => (parseInt(byId[a].number, 10) || 0) - (parseInt(byId[b].number, 10) || 0));
+  const foot = 30, rowH = Math.min(13, (H - M - foot - ty - 14) / Math.max(1, order.length));
+  const colNum = M + 4, colName = M + 26, colDots = M + 110, dotW = 18, colTot = colDots + N * dotW + 14, colAP = colTot + 34, colCmt = colAP + (apOn ? 40 : 0);
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...ink); doc.text('Players', M, ty); ty += 12;
+  doc.setFontSize(7.5); doc.setTextColor(...grey);
+  doc.text('#', colNum, ty); doc.text('Player', colName, ty);
+  for (let i = 0; i < N; i++) doc.text(pname + (Math.floor(i / spq) + 1) + (spq > 1 ? String.fromCharCode(97 + (i % spq)) : ''), colDots + i * dotW + dotW / 2, ty, { align: 'center' });
+  doc.text('Shifts', colTot, ty, { align: 'center' }); if (apOn) doc.text('All-Play', colAP, ty, { align: 'center' }); doc.text('Comment', colCmt, ty);
+  ty += 4;
+  order.forEach((id, r) => {
+    const p = byId[id], y = ty + r * rowH;
+    if (r % 2 === 0) { doc.setFillColor(243, 245, 248); doc.rect(M, y, W - 2 * M, rowH, 'F'); }
+    const by = y + rowH * 0.7;
+    doc.setFontSize(8.5); doc.setFont('helvetica', 'bold'); doc.setTextColor(...ink);
+    doc.text(String(p.number), colNum, by); doc.text(fitText(p.name, 76), colName, by);
+    doc.setFont('helvetica', 'normal');
+    for (let i = 0; i < N; i++) {
+      const cx = colDots + i * dotW + dotW / 2;
+      if (apOn && CC.isAllPlayShift(g, i)) { doc.setFillColor(255, 236, 222); doc.rect(cx - dotW / 2, y, dotW, rowH, 'F'); }
+      if ((g.shifts[i].lineup || []).includes(id)) { doc.setFillColor(...ink); doc.circle(cx, y + rowH / 2, Math.min(3.6, rowH * 0.28), 'F'); }
+    }
+    doc.setTextColor(...ink); doc.text(String(counts[id]), colTot, by, { align: 'center' });
+    if (apOn) { const ok = ap.counts[id] >= ap.min; doc.setTextColor(...(ok ? [30, 130, 76] : [200, 40, 40])); doc.text(ap.counts[id] + '/' + ap.min, colAP, by, { align: 'center' }); }
+    doc.setTextColor(...ink); doc.setFont('helvetica', 'italic'); doc.text(fitText((g.tips || {})[id] || '', W - M - colCmt - 4), colCmt, by);
   });
-  let y1 = top + 24 + present.length * rh;
-  doc.setFontSize(10); doc.setTextColor(...grey);
-  doc.text('A dot means the player is on the court for that shift. Positions for each shift are on the next pages.', M, y1);
-  if (g.ai && g.ai.plan && g.ai.plan.summary) { y1 += 18; doc.setTextColor(...ink); doc.text(doc.splitTextToSize('Plan: ' + g.ai.plan.summary, W - 2 * M), M, y1); }
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...grey);
+  const fy = H - M - 8;
+  if (apOn) {
+    // Shifts left empty on purpose (like Q4) aren't rule problems; say they're not planned yet.
+    const emptyQ = [...new Set(ap.size.filter((x) => x.n === 0).map((x) => pname + (Math.floor(x.s / spq) + 1)))];
+    const fine = !ap.issues.length && !ap.size.some((x) => x.n > 0) && !ap.few;
+    const verdict = fine ? 'This plan follows the rules.' + (emptyQ.length ? ' ' + emptyQ.join(', ') + ' not planned yet.' : '') : 'Check this plan: it has All-Play problems.';
+    doc.text(fitText(ap.league.name + ' All-Play: at least ' + ap.min + ' of the 4 half-periods in Q1 and Q3 (shaded). ' + verdict, W - 2 * M), M, fy - 11);
+  }
+  doc.text('Courts for each shift are in the full game plan.', M, fy);
+  doc.setProperties({ title: title + ' · coach sheet' });
+  const blob1 = doc.output('blob');
+  try { await dl.save({ filename: 'CourtCoach-coach-sheet-' + g.opponent.replace(/[^A-Za-z0-9]+/g, '-') + '.pdf', data: blob1 }); }
+  catch (e) { if (e && e.code === 'declined') return; throw new Error("Couldn't save the PDF here."); }
+  return;
+  }
   // Court drawer
   function court(x, y, w, side, shiftIdx, title) {
     const h = w * 0.94; const sx = w / 500, sy = h / 470;
@@ -247,11 +330,12 @@ async function exportPlanPDF(g) {
     return h;
   }
   // One page per period: each shift gets offense + defense side by side
-  const periods = g.quarters || 4;
+  let printed = 0;
   for (let q = 0; q < periods; q++) {
     const idxs = []; for (let j = 0; j < spq; j++) idxs.push(q * spq + j);
     if (!idxs.some((i) => (g.shifts[i].lineup || []).length)) continue;
-    doc.addPage(); header(((g.quarters || 4) === 2 ? 'Half ' : 'Quarter ') + (q + 1));
+    if (printed++) doc.addPage();
+    header(((g.quarters || 4) === 2 ? 'Half ' : 'Quarter ') + (q + 1));
     const cwid = (W - 2 * M - 18) / 2;
     const chH = cwid * 0.94;
     const rowsPerPage = spq <= 2 ? 2 : 3;
@@ -272,7 +356,8 @@ async function exportPlanPDF(g) {
       y = ty + 26;
     });
   }
-  doc.setProperties({ title: Store.s.team.name + ' vs ' + g.opponent });
+  if (!printed) { header('Full game plan'); doc.setFontSize(12); doc.setTextColor(...grey); doc.text('No rotation yet. Tap Build fair rotation, then print again.', M, M + 70); }
+  doc.setProperties({ title });
   const blob = doc.output('blob');
   try { await dl.save({ filename: 'CourtCoach-vs-' + g.opponent.replace(/[^A-Za-z0-9]+/g, '-') + '.pdf', data: blob }); }
   catch (e) { if (e && e.code === 'declined') return; throw new Error("Couldn't save the PDF here."); }

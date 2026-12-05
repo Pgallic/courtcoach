@@ -59,7 +59,13 @@ function App() {
   const [playHuddle, setPlayHuddle] = useState(null);
   const openPlay = (id) => { setSelPlay(id); location.hash = 'plays'; };
   const openPlayHuddle = (id, log) => setPlayHuddle({ id, log });
-  const pickDefault = () => { const gs = sortedGames(); const live = gs.find((g) => g.status === 'live'); const next = gs.filter((g) => g.status === 'plan').sort((a, b) => (a.date || '').localeCompare(b.date || ''))[0]; return (live || next || gs[0] || {}).id || ''; };
+  // Open on a live game, else the next scheduled one (today or later), else the latest planned one.
+  const pickDefault = () => {
+    const gs = sortedGames(), live = gs.find((g) => g.status === 'live');
+    const plans = gs.filter((g) => g.status === 'plan').sort((a, b) => gameKey(a).localeCompare(gameKey(b)));
+    const next = plans.find((g) => (g.date || '') >= todayISO()) || plans[plans.length - 1];
+    return (live || next || gs[0] || {}).id || '';
+  };
   const [gameId, setGameId] = useState(pickDefault);
   useEffect(() => { const f = () => setTab(readHash()); window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f); }, []);
   useEffect(() => { if (!s.games[gameId]) setGameId(pickDefault()); });

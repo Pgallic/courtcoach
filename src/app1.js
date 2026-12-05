@@ -7,6 +7,10 @@ const LS_KEY = 'courtcoach.v2';
 function clone(o) { return JSON.parse(JSON.stringify(o)); }
 function todayISO() { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
 function fmtDate(iso) { if (!iso) return ''; const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }); }
+function fmtTime(t) { if (!t) return ''; const [h, m] = t.split(':').map(Number); return (h % 12 || 12) + ':' + String(m || 0).padStart(2, '0') + (h >= 12 ? ' pm' : ' am'); }
+function vsAt(g) { return g && g.home === false ? 'at' : 'vs'; }
+function gameKey(g) { return (g.date || '') + ' ' + (g.time || ''); }
+function mapsUrl(g) { return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent([g.venue, g.address].filter(Boolean).join(', ')); }
 function signed(n) { return n > 0 ? '+' + n : String(n); }
 function lsGet() { try { return JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch (e) { return null; } }
 function lsSet(v) { try { localStorage.setItem(LS_KEY, JSON.stringify(v)); return true; } catch (e) { return false; } }
@@ -175,9 +179,34 @@ function rosterById() { return CC.indexRoster(Store.s.team.roster); }
 function playerName(id) { const p = rosterById()[id]; return p ? p.name : 'Player'; }
 function sortedGames() { return Object.values(Store.s.games).sort((a, b) => (b.date || '').localeCompare(a.date || '')); }
 
+/* Jersey numbers: the girl avatars have blank jerseys, and each kid's own number is drawn on top.
+   Coordinates are in the 176 px avatar image. cap = number height, maxw = room on the jersey. */
+const JERSEY = {
+  'girl-1': { cx: 102.5, base: 140, cap: 12, maxw: 20, fill: '#c43440', stroke: '#f6e2ec' },
+  'girl-2': { cx: 88, base: 134, cap: 12, maxw: 16, fill: '#fff4f0', stroke: '#5c2618' },
+  'girl-3': { cx: 83.5, base: 141, cap: 11, maxw: 18, fill: '#fff3de', stroke: null },
+  'girl-4': { cx: 90.5, base: 130, cap: 10.5, maxw: 14, fill: '#fff0e2', stroke: '#562e14' },
+  'girl-5': { cx: 83.5, base: 132, cap: 13, maxw: 17, fill: '#fff7e8', stroke: null }
+};
+const DIGIT_W = { 0: 0.507, 1: 0.274, 2: 0.49, 3: 0.504, 4: 0.511, 5: 0.515, 6: 0.498, 7: 0.485, 8: 0.5, 9: 0.499 };
+// Size and squeeze for a number on a given avatar (Big Shoulders Display 900: digits are 0.81 em tall).
+function jerseyLayout(avatarId, number) {
+  const a = JERSEY[avatarId], n = String(number == null ? '' : number).trim().slice(0, 3);
+  if (!a || !n) return null;
+  const fs = a.cap / 0.81, nat = [...n].reduce((t, c) => t + (DIGIT_W[c] || 0.55), 0) * fs;
+  return { a, n, fs, squeeze: nat > a.maxw ? a.maxw / nat : 1 };
+}
+function JerseyNum({ avatarId, number }) {
+  const L = jerseyLayout(avatarId, number);
+  if (!L) return null;
+  const { a, n, fs, squeeze } = L;
+  return html`<svg class="av-num" viewBox="0 0 176 176" aria-hidden="true"><text x=${a.cx} y=${a.base} text-anchor="middle" font-size=${fs} fill=${a.fill}
+    stroke=${a.stroke || 'none'} stroke-width=${a.stroke ? 1.8 : 0} stroke-linejoin="round" paint-order="stroke"
+    textLength=${squeeze < 1 ? a.maxw : undefined} lengthAdjust=${squeeze < 1 ? 'spacingAndGlyphs' : undefined}>${n}</text></svg>`;
+}
 function Avatar({ p, size = 44, ring }) {
-  const src = AVATARS[p && p.avatarId] || AVATARS['girl-1'];
-  return html`<span class="avatar" style=${`--sz:${size}px` + (ring ? `;--ring:${ring}` : '')}><img src=${src} alt="" draggable="false" /></span>`;
+  const id = AVATARS[p && p.avatarId] ? p.avatarId : 'girl-1';
+  return html`<span class="avatar" style=${`--sz:${size}px` + (ring ? `;--ring:${ring}` : '')}><img src=${AVATARS[id]} alt="" draggable="false" /><${JerseyNum} avatarId=${id} number=${p && p.number} /></span>`;
 }
 function Num({ n, side }) {
   return html`<span class=${'jersey ' + (side === 'def' ? 'def' : '')}>${n}</span>`;

@@ -1,17 +1,26 @@
 /* ---------- Team tab: roster, evaluations, player sheet ---------- */
 const AVATAR_IDS = ['girl-1', 'girl-2', 'girl-3', 'girl-4', 'girl-5', 'boy-1', 'boy-2', 'boy-3', 'boy-4', 'boy-5'];
 
-function AvatarPicker({ value, onChange }) {
+function AvatarPicker({ value, onChange, number }) {
   return html`<div class="avatar-pick" role="radiogroup" aria-label="Avatar">
-    ${AVATAR_IDS.map((a) => html`<button type="button" role="radio" aria-checked=${value === a} class=${'avatar-opt' + (value === a ? ' on' : '')} onClick=${() => onChange(a)}><img src=${AVATARS[a]} alt=${a.replace('-', ' ')} /></button>`)}
+    ${AVATAR_IDS.map((a) => html`<button type="button" role="radio" aria-checked=${value === a} class=${'avatar-opt' + (value === a ? ' on' : '')} onClick=${() => onChange(a)}><span class="avatar-opt-face"><img src=${AVATARS[a]} alt=${a.replace('-', ' ')} /><${JerseyNum} avatarId=${a} number=${number} /></span></button>`)}
   </div>`;
 }
+
+/* Positions: point guard (1), shooting guard (2-3), big (4-5). A kid can have more than one. */
+function PosToggles({ value, onChange, label }) {
+  const cur = value || [];
+  function flip(k) { const set = new Set(cur); if (set.has(k)) set.delete(k); else set.add(k); onChange(CC.POSITIONS.map((q) => q.k).filter((q) => set.has(q))); }
+  return html`<div class="pos-row" role="group" aria-label=${label || 'Positions'}>${CC.POSITIONS.map((q) => { const on = cur.includes(q.k); return html`<button type="button" class=${'pos-btn ' + q.k + (on ? ' on' : '')} aria-pressed=${on} title=${q.name + ' (' + q.nums + ')'} onClick=${() => flip(q.k)}><b>${q.short}</b><span>${q.nums}</span></button>`; })}</div>`;
+}
+function setPositions(id, pos) { Store.change((st) => { const p = st.team.roster.find((x) => x.id === id); if (p) p.pos = pos; }, ['team']); }
 
 function TeamTab({ openPlayer, openCard }) {
   const s = useStore();
   const [name, setName] = useState('');
   const [num, setNum] = useState('');
   const [av, setAv] = useState('girl-1');
+  const [pos, setPos] = useState([]);
   const [showImport, setShowImport] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const season = useMemo(() => CC.analyzeSeason(Object.values(s.games)), [s.games, s.team.updatedAt]);
@@ -20,8 +29,8 @@ function TeamTab({ openPlayer, openCard }) {
   function add(e) {
     e.preventDefault();
     if (!name.trim()) return;
-    Store.change((st) => { st.team.roster.push({ id: CC.uid(), name: name.trim(), number: num.trim() || '0', avatarId: av, evals: [] }); }, ['team']);
-    setName(''); setNum('');
+    Store.change((st) => { st.team.roster.push({ id: CC.uid(), name: name.trim(), number: num.trim() || '0', avatarId: av, pos: pos.slice(), evals: [] }); }, ['team']);
+    setName(''); setNum(''); setPos([]);
     toast(name.trim() + ' added. Tap their card to rate their skills.');
   }
   return html`<section class="tab-page">
@@ -32,6 +41,7 @@ function TeamTab({ openPlayer, openCard }) {
         <button class="btn" onClick=${() => setShowSettings(true)}>Team settings</button>
       </div>
     </div>
+    ${roster.length && !CC.usesPositions(roster) ? html`<div class="callout"><strong>Tag each player's positions.</strong> Tap PG, SG or Big on each card (more than one is fine). The rotation builder then puts a point guard and a big on the court every shift, and the formations put each kid on a matching spot.</div>` : null}
     ${needsEval ? html`<div class="callout"><strong>${needsEval} player${needsEval > 1 ? 's need' : ' needs'} a skills check.</strong> Ratings take about a minute per kid and power the lineup builder, positions and practice plans.</div>` : null}
     <div class="roster-grid">
       ${roster.map((p) => {
@@ -44,6 +54,7 @@ function TeamTab({ openPlayer, openCard }) {
               <div class="pcard-meta"><span>Superpower: <b>${CC.SUPERPOWER[top]}</b></span>${line ? html`<span>${line.games} games · ${line.pts} pts · ${line.reb} reb</span>` : html`<span class="muted">No games yet</span>`}</div>`
             : html`<div class="pcard-meta"><span class="warn-text">Not rated yet. Tap to rate.</span></div>`}
           </button>
+          <${PosToggles} value=${CC.posOf(p)} onChange=${(v) => setPositions(p.id, v)} label=${'Positions for ' + p.name} />
           <button class="link-btn" onClick=${() => openCard(p.id)}>Player card</button>
         </article>`;
       })}
@@ -51,7 +62,8 @@ function TeamTab({ openPlayer, openCard }) {
         <h3>Add a player</h3>
         <div class="row gap"><label class="field grow"><span>Name</span><input id="add-name" value=${name} onInput=${(e) => setName(e.target.value)} placeholder="e.g. Sarah" autocomplete="off" /></label>
         <label class="field w-num"><span>#</span><input id="add-num" value=${num} onInput=${(e) => setNum(e.target.value)} inputmode="numeric" maxlength="3" /></label></div>
-        <${AvatarPicker} value=${av} onChange=${setAv} />
+        <div class="field"><span>Positions</span><${PosToggles} value=${pos} onChange=${setPos} label="Positions for the new player" /></div>
+        <${AvatarPicker} value=${av} onChange=${setAv} number=${num.trim()} />
         <button class="btn primary" type="submit" disabled=${!name.trim()}><${Icon} name="plus" /> Add player</button>
       </form>
     </div>
@@ -109,13 +121,14 @@ function PlayerSheet({ id, onClose, openCard }) {
         <div class="grow">
           <div class="row gap wrap"><label class="field grow"><span>Name</span><input id="ps-name" value=${p.name} onChange=${(e) => upd('name', e.target.value.trim() || p.name)} /></label>
           <label class="field w-num"><span>#</span><input id="ps-num" value=${p.number} onChange=${(e) => upd('number', e.target.value.trim())} maxlength="3" /></label></div>
+          <div class="field"><span>Positions</span><${PosToggles} value=${CC.posOf(p)} onChange=${(v) => setPositions(p.id, v)} label=${'Positions for ' + p.name} /></div>
           <div class="tabs-mini" role="tablist">
             ${[['profile', 'Overview'], ['eval', last ? 'Update skills' : 'Rate skills'], ['look', 'Avatar']].map(([k, l]) => html`<button role="tab" aria-selected=${mode === k} class=${mode === k ? 'on' : ''} onClick=${() => setMode(k)}>${l}</button>`)}
           </div>
         </div>
       </div>
       ${mode === 'eval' ? html`<${EvalForm} player=${p} onDone=${() => setMode('profile')} />` : null}
-      ${mode === 'look' ? html`<${AvatarPicker} value=${p.avatarId} onChange=${(a) => upd('avatarId', a)} />` : null}
+      ${mode === 'look' ? html`<${AvatarPicker} value=${p.avatarId} onChange=${(a) => upd('avatarId', a)} number=${p.number} />` : null}
       ${mode === 'profile' ? html`<div class="sheet-grid">
         <div class="panel">
           <h3>Skills ${last ? html`<span class="muted small">rated ${fmtDate(last.date)}</span>` : null}</h3>
@@ -198,6 +211,7 @@ function SettingsDialog({ open, onClose }) {
   useEffect(() => { if (open && window.claude) window.claude.use('downloads').then(setDl).catch(() => setDl(null)); }, [open]);
   if (!open) return null;
   const st = s.team.settings || {};
+  const lg = CC.leagueOf(st.league || 'cyo34');
   function set(k, v) { Store.change((x) => { x.team.settings = { ...(x.team.settings || {}), [k]: v }; }, ['team']); }
   async function backup() {
     try { await dl.save({ filename: 'courtcoach-backup-' + todayISO() + '.json', data: JSON.stringify({ team: s.team, games: s.games }, null, 1) }); }
@@ -207,11 +221,14 @@ function SettingsDialog({ open, onClose }) {
     <div class="form-grid">
       <label class="field"><span>Team name</span><input id="set-name" value=${s.team.name} onChange=${(e) => Store.change((x) => { x.team.name = e.target.value.trim() || 'My team'; }, ['team'])} /></label>
       <label class="field"><span>Season</span><input id="set-season" value=${s.team.season || ''} onChange=${(e) => Store.change((x) => { x.team.season = e.target.value.trim(); }, ['team'])} /></label>
+      <label class="field"><span>League rules</span><select id="set-league" value=${st.league || 'cyo34'} onChange=${(e) => set('league', e.target.value)}>${CC.LEAGUE_ORDER.map((k) => html`<option value=${k}>${CC.LEAGUES[k].name}${CC.LEAGUES[k].grade ? ' (All-Play)' : ''}</option>`)}</select></label>
+      ${lg.grade ? null : html`
       <label class="field"><span>Players on the court</span><select id="set-oncourt" value=${st.onCourt || 5} onChange=${(e) => set('onCourt', +e.target.value)}>${[3, 4, 5].map((n) => html`<option value=${n}>${n}</option>`)}</select></label>
       <label class="field"><span>Game is split into</span><select id="set-q" value=${st.quarters || 4} onChange=${(e) => set('quarters', +e.target.value)}><option value="4">4 quarters</option><option value="2">2 halves</option></select></label>
-      <label class="field"><span>Line changes per period</span><select id="set-spq" value=${st.spq || 2} onChange=${(e) => set('spq', +e.target.value)}><option value="1">1 (no mid-period subs)</option><option value="2">2 (sub at the midpoint)</option><option value="3">3</option></select></label>
+      <label class="field"><span>Line changes per period</span><select id="set-spq" value=${st.spq || 2} onChange=${(e) => set('spq', +e.target.value)}><option value="1">1 (no mid-period subs)</option><option value="2">2 (sub at the midpoint)</option><option value="3">3</option></select></label>`}
     </div>
-    <p class="small muted">New games use these settings. Games you already planned keep theirs.</p>
+    ${lg.grade ? html`<p class="small muted">CYO games are 4 quarters of ${lg.qMin} minutes with 5 on the court. Q1 and Q3 are All-Play quarters with a sub when ${subMark(lg)} is left. The rotation builder and the checks on the Game plan follow these rules.</p>`
+      : html`<p class="small muted">New games use these settings. Games you already planned keep theirs.</p>`}
     <div class="row gap wrap">
       ${dl ? html`<button class="btn" onClick=${backup}><${Icon} name="download" /> Download a backup</button>` : null}
       <button class="btn danger-ghost" onClick=${() => ask('Start a fresh team?', 'This clears the roster and every game on this account. It cannot be undone.', 'Clear everything', () => {

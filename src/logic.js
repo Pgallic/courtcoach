@@ -95,6 +95,57 @@ var CC = (function () {
     return best;
   }
 
+  // ---------- positions (set by the coach) ----------
+  var POSITIONS = [
+    { k: 'pg', name: 'Point guard', short: 'PG', nums: '1' },
+    { k: 'sg', name: 'Shooting guard', short: 'SG', nums: '2–3' },
+    { k: 'big', name: 'Big', short: 'Big', nums: '4–5' }
+  ];
+  var POS_KEYS = { pg: 1, sg: 1, big: 1 };
+  function posOf(p) { return (p && Array.isArray(p.pos) ? p.pos : []).filter(function (k) { return POS_KEYS[k]; }); }
+  function posLabel(p) { var ks = posOf(p); return POSITIONS.filter(function (q) { return ks.indexOf(q.k) >= 0; }).map(function (q) { return q.short; }).join('/'); }
+  // How well a player covers a lineup slot: their own position fully, a neighbouring one partly.
+  var SLOT_FIT = { pg: { pg: 1, sg: 0.45, big: 0 }, sg: { pg: 0.6, sg: 1, big: 0.35 }, big: { pg: 0, sg: 0.35, big: 1 } };
+  function slotFit(p, slot) { var ks = posOf(p); if (!ks.length) return 0.5; var b = 0; ks.forEach(function (k) { b = Math.max(b, SLOT_FIT[slot][k]); }); return b; }
+  var SLOTS = { 5: ['pg', 'sg', 'sg', 'big', 'big'], 4: ['pg', 'sg', 'sg', 'big'], 3: ['pg', 'sg', 'big'], 2: ['pg', 'big'], 1: ['pg'] };
+  /* The lineup's shape: best total fit to point guard, two shooting guards and two bigs (0 to k),
+     plus whether a real point guard and a real big are on the court. */
+  function lineupShape(ps) {
+    var k = ps.length, slots = SLOTS[k] || SLOTS[5].concat(Array(Math.max(0, k - 5)).fill('sg')), best = 0, used = [];
+    (function rec(i, tot) {
+      if (i === slots.length || i === k) { if (tot > best) best = tot; return; }
+      for (var j = 0; j < k; j++) if (!used[j]) { used[j] = true; rec(i + 1, tot + slotFit(ps[j], slots[i])); used[j] = false; }
+    })(0, 0);
+    var hasPG = ps.some(function (p) { return posOf(p).indexOf('pg') >= 0; }), hasBig = ps.some(function (p) { return posOf(p).indexOf('big') >= 0; });
+    return { fit: best, hasPG: hasPG, hasBig: hasBig, known: ps.filter(function (p) { return posOf(p).length; }).length };
+  }
+  function usesPositions(ps) { return ps.some(function (p) { return posOf(p).length; }); }
+  /* Who gets the extra shift when shifts don't divide evenly (counts still differ by at most 1).
+     Normally whoever played least lately; if point guards or bigs are too few to cover every shift,
+     they get the extras first. */
+  function extraOrder(order, total, base) {
+    if (!usesPositions(order)) return order;
+    var front = [], inFront = {};
+    ['pg', 'big'].forEach(function (k) {
+      var holders = order.filter(function (p) { return posOf(p).indexOf(k) >= 0; });
+      var supply = holders.reduce(function (t, p) { return t + base + (inFront[p.id] ? 1 : 0); }, 0);
+      holders.forEach(function (p) { if (supply < total && !inFront[p.id]) { inFront[p.id] = true; front.push(p); supply++; } });
+    });
+    return front.concat(order.filter(function (p) { return !inFront[p.id]; }));
+  }
+  function shapeScore(sh) { return 1.2 * sh.fit + (sh.hasPG ? 2.5 : 0) + (sh.hasBig ? 1.2 : 0); }
+  // Keep enough point guard and big time for the shifts still to come. remAfter: shifts each kid has left.
+  function reservePenalty(players, remAfter, after) {
+    if (after <= 0) return 0;
+    var pg = 0, big = 0;
+    players.forEach(function (p) { var r = Math.min(Math.max(0, remAfter(p.id)), after), ks = posOf(p); if (ks.indexOf('pg') >= 0) pg += r; if (ks.indexOf('big') >= 0) big += r; });
+    var hasPG = players.some(function (p) { return posOf(p).indexOf('pg') >= 0; }), hasBig = players.some(function (p) { return posOf(p).indexOf('big') >= 0; });
+    return (hasPG && pg < after ? 3 * (after - pg) : 0) + (hasBig && big < after ? 1.5 * (after - big) : 0);
+  }
+  // Positions nudge where a kid stands in each formation spot.
+  var ROLE_POS = { handler: { pg: 1, sg: 0.4 }, wing: { sg: 1, pg: 0.5, big: 0.3 }, post: { big: 1, sg: 0.3 }, top: { pg: 1, sg: 0.8 }, wingd: { sg: 1, pg: 0.5, big: 0.5 }, middle: { big: 1, sg: 0.2 } };
+  function posBonus(p, role) { var m = ROLE_POS[role] || {}, b = 0; posOf(p).forEach(function (k) { b = Math.max(b, m[k] || 0); }); return b; }
+
   function nShifts(game) { return (game.quarters || 4) * (game.spq || 2); }
   function shiftLabel(game, i, long) {
     var spq = game.spq || 2, q = Math.floor(i / spq) + 1, part = i % spq;
@@ -129,7 +180,7 @@ var CC = (function () {
     var perms = permutations(idx);
     for (var pi = 0; pi < perms.length; pi++) {
       var perm = perms[pi], sc = 0;
-      for (var s = 0; s < n; s++) sc += fit(players[perm[s]], spots[s][2]);
+      for (var s = 0; s < n; s++) sc += fit(players[perm[s]], spots[s][2]) + 3 * posBonus(players[perm[s]], spots[s][2]);
       if (sc > bestScore + 1e-9) { bestScore = sc; best = perm; }
     }
     for (var s2 = 0; s2 < n; s2++) {
@@ -208,6 +259,7 @@ var CC = (function () {
       if (hp !== hq) return hp - hq;
       return hashStr(p.id + seed) - hashStr(q.id + seed);
     });
+    order = extraOrder(order, total, base);
     var quota = {}; order.forEach(function (p, i) { quota[p.id] = base + (i < extra ? 1 : 0); });
     var rem = Object.assign({}, quota);
     var teamStr = players.reduce(function (t, p) { return t + strength(p); }, 0) / n;
@@ -215,6 +267,7 @@ var CC = (function () {
     var hfSorted = players.map(function (p) { return hf[p.id]; }).sort(function (x, y) { return y - x; });
     var handlerBar = hfSorted[Math.min(hfSorted.length - 1, Math.max(1, Math.round(n / 3)))];
     var sat = {}; // id -> sat previous shift
+    var usePos = usesPositions(players);
     for (var s = 0; s < total; s++) {
       var left = total - s;
       var cands = players.filter(function (p) { return rem[p.id] > 0; });
@@ -229,9 +282,12 @@ var CC = (function () {
         }
         str /= pick.length;
         sc -= 4 * Math.abs(str - teamStr);
-        sc += maxH >= handlerBar ? 2.5 : 0;
-        if (nH > 1) sc -= 0.8 * (nH - 1); // spread the ball handlers out
-        sc += 0.6 * maxP;
+        if (usePos) sc += shapeScore(lineupShape(pick)) - reservePenalty(players, function (id) { return rem[id] - (ids[id] ? 1 : 0); }, left - 1);
+        else {
+          sc += maxH >= handlerBar ? 2.5 : 0;
+          if (nH > 1) sc -= 0.8 * (nH - 1); // spread the ball handlers out
+          sc += 0.6 * maxP;
+        }
         cands.forEach(function (p) { if (!ids[p.id] && sat[p.id]) sc -= 2.0; });
         sc += rand() * 0.05;
         if (sc > bestScore) { bestScore = sc; best = pick.slice(); }
@@ -242,6 +298,285 @@ var CC = (function () {
       shifts.push(best.map(function (p) { return p.id; }));
     }
     return shifts;
+  }
+
+  // ---------- league rules: CYO All-Play ----------
+  /* CYO basketball (rules dated 10/07/26). Quarters 1 and 3 are All-Play periods, each split into two
+     half-periods with a mandatory sub near the midpoint. In a 4-quarter, 2-shifts-per-quarter game those
+     are shifts 0 and 1 (Q1) and 4 and 5 (Q3). */
+  var LEAGUES = {
+    none: { key: 'none', name: 'No league rules', short: 'Fair play' },
+    cyo34: { key: 'cyo34', name: 'CYO 3rd/4th grade', short: 'CYO 3/4', grade: '34', qMin: 7, exception: 'playoffs', lopsided: 20 },
+    cyo56: { key: 'cyo56', name: 'CYO 5th/6th grade', short: 'CYO 5/6', grade: '56', qMin: 7, exception: 'always', lopsided: 25 },
+    cyo78: { key: 'cyo78', name: 'CYO 7th/8th grade', short: 'CYO 7/8', grade: '78', qMin: 8, exception: 'always', lopsided: 30 }
+  };
+  var LEAGUE_ORDER = ['cyo34', 'cyo56', 'cyo78', 'none'];
+  var AP = [0, 1, 4, 5];
+  function leagueOf(key) { return LEAGUES[key] || LEAGUES.none; }
+  // Minimum All-Play half-periods per player, by eligible players present.
+  function allPlayMin(n) { return n <= 6 ? 3 : n <= 10 ? 2 : 1; }
+  function allPlayFits(game) { return (game.quarters || 4) === 4 && (game.spq || 2) === 2; }
+  function isAllPlayShift(game, i) { return allPlayFits(game) && AP.indexOf(i) >= 0; }
+  // The large-roster exception: always for 5/6 and 7/8, playoffs only for 3/4.
+  function exceptionOpen(league, game) { return !!league.grade && (league.exception === 'always' || !!(game && game.playoff)); }
+
+  function countIn(L, shiftIdxs, ids) {
+    var c = {}; ids.forEach(function (id) { c[id] = 0; });
+    shiftIdxs.forEach(function (s) { (L[s] || []).forEach(function (id) { if (c[id] !== undefined) c[id]++; }); });
+    return c;
+  }
+
+  /* Check the mandatory substitution pattern and the minimum for one group of tracked players.
+     L: 8 lineups. T: tracked ids. Marks are only given once the shifts they depend on are full,
+     so a half-built plan isn't covered in warnings. */
+  function apEval(L, T, min, k) {
+    var issues = [], cells = {}, inT = {};
+    T.forEach(function (id) { inT[id] = true; });
+    function on(s, id) { return (L[s] || []).indexOf(id) >= 0; }
+    function full(s) { return (L[s] || []).length >= k; }
+    function must(s, ids, kind) {
+      var miss = ids.filter(function (id) { return !on(s, id); });
+      miss.forEach(function (id) { cells[s + ':' + id] = 'must'; });
+      if (miss.length) issues.push({ s: s, kind: kind, ids: miss });
+    }
+    function onlyFrom(s, allowed, kind) {
+      var ok = {}; allowed.forEach(function (id) { ok[id] = true; });
+      var bad = (L[s] || []).filter(function (id) { return !ok[id]; });
+      bad.forEach(function (id) { cells[s + ':' + id] = 'bad'; });
+      if (bad.length) issues.push({ s: s, kind: kind, ids: bad, from: allowed });
+    }
+    // Q1 second half: five new players if five haven't played, otherwise everyone who hasn't.
+    if (full(0)) {
+      var unplayed = T.filter(function (id) { return !on(0, id); });
+      if (unplayed.length >= k) onlyFrom(1, (L[1] || []).filter(function (id) { return !on(0, id); }).concat(unplayed.filter(function (id) { return !on(1, id); })), 'h2new');
+      else must(1, unplayed, 'h2must');
+    }
+    // Q3 first half: anyone who sat all of Q1 starts.
+    if (full(0) && full(1)) {
+      var notQ1 = T.filter(function (id) { return !on(0, id) && !on(1, id); });
+      if (notQ1.length <= k) must(4, notQ1, 'h3must');
+      else onlyFrom(4, notQ1, 'h3only');
+    }
+    // Q3 second half: anyone still short of the minimum goes in.
+    if (full(0) && full(1) && full(4)) {
+      var c3 = countIn(L, [0, 1, 4], T);
+      var short3 = T.filter(function (id) { return c3[id] < min; });
+      if (short3.length <= k) must(5, short3, 'h4must');
+      else onlyFrom(5, short3, 'h4only');
+    }
+    var counts = countIn(L, AP, T);
+    var complete = AP.every(full);
+    var short = complete ? T.filter(function (id) { return counts[id] < min; }) : [];
+    if (short.length) issues.push({ s: null, kind: 'short', ids: short });
+    return { issues: issues, cells: cells, counts: counts, short: short, complete: complete };
+  }
+
+  /* Full All-Play check for a game.
+     opts: { league, onCourt, useActual, upTo } (upTo: only count shifts up to this index, for live games). */
+  function allPlayCheck(game, presentIds, opts) {
+    opts = opts || {};
+    var league = leagueOf(opts.league);
+    if (!league.grade) return { applies: false, league: league };
+    if (!allPlayFits(game)) return { applies: false, unfit: true, league: league };
+    var pres = {}; presentIds.forEach(function (id) { pres[id] = true; });
+    var n = presentIds.length, k = Math.min(opts.onCourt || 5, n);
+    var L = [];
+    for (var s = 0; s < 8; s++) {
+      var l = opts.useActual ? lineupOf(game, s) : ((game.shifts[s] || {}).lineup || []);
+      if (opts.upTo !== undefined && s > opts.upTo) l = [];
+      L.push(l.filter(function (id) { return pres[id]; }));
+    }
+    var min = allPlayMin(n);
+    var base = apEval(L, presentIds, min, k);
+    var size = [];
+    if (!opts.useActual) for (var i = 0; i < 8; i++) if (L[i].length !== k) size.push({ s: i, kind: L[i].length > k ? 'over' : 'under', n: L[i].length });
+    var res = { applies: true, league: league, n: n, k: k, min: min, counts: base.counts, issues: base.issues, cells: base.cells, short: base.short, complete: base.complete, size: size, few: n < 5, ok: !base.issues.length && !size.length && n >= 5 };
+    // Large-roster exception: track All-Play only for as many players as the other team has.
+    var m = parseInt(game.oppPlayers, 10);
+    if (exceptionOpen(league, game) && m >= 5 && m < n) {
+      var ex = { m: m, min: allPlayMin(m), ok: false };
+      if (base.issues.length && base.complete) {
+        var best = null, tries = 0;
+        var idsArr = presentIds.slice(), pick = [];
+        var rec = function (start) {
+          if (best && !best.issues.length) return;
+          if (tries > 20000) return;
+          if (pick.length === m) {
+            tries++;
+            var e = apEval(L, pick.slice(), ex.min, k);
+            var tracked = {}; pick.forEach(function (id) { tracked[id] = true; });
+            var idle = idsArr.filter(function (id) { return !tracked[id] && !L.some(function (x) { return x.indexOf(id) >= 0; }); });
+            if (idle.length) e.issues = e.issues.concat([{ s: null, kind: 'extraNone', ids: idle }]);
+            if (!best || e.issues.length < best.issues.length) best = { issues: e.issues, tracked: pick.slice() };
+            return;
+          }
+          for (var j = start; j <= idsArr.length - (m - pick.length); j++) { pick.push(idsArr[j]); rec(j + 1); pick.pop(); }
+        };
+        rec(0);
+        if (best) { ex.ok = !best.issues.length; ex.tracked = best.tracked; ex.issues = best.issues; }
+      }
+      res.exception = ex;
+    }
+    return res;
+  }
+
+  /* Build a rotation that follows CYO All-Play and keeps everyone's total shifts within 1.
+     Searches shift by shift: only lineups that satisfy the sub pattern and can still reach every
+     minimum are considered, ranked with the same balance goals as buildRotation. */
+  function buildAllPlayRotation(players, onCourt, history, seed) {
+    var total = 8, n = players.length, k = Math.min(onCourt, n);
+    if (!n) return [[], [], [], [], [], [], [], []];
+    if (n <= k) { var all = players.map(function (p) { return p.id; }), out = []; for (var a = 0; a < total; a++) out.push(all.slice()); return out; }
+    var rand = rng(seed || 7), min = allPlayMin(n);
+    var slots = total * k, base = Math.floor(slots / n), extra = slots - base * n;
+    var order = players.slice().sort(function (p, q) {
+      var hp = (history && history[p.id]) || 0, hq = (history && history[q.id]) || 0;
+      if (hp !== hq) return hp - hq;
+      return hashStr(p.id + seed) - hashStr(q.id + seed);
+    });
+    order = extraOrder(order, total, base);
+    var quota = {}; order.forEach(function (p, i) { quota[p.id] = base + (i < extra ? 1 : 0); });
+    var str = {}, hf = {}, pf = {};
+    players.forEach(function (p) { str[p.id] = strength(p); hf[p.id] = fit(p, 'handler'); pf[p.id] = Math.max(fit(p, 'post'), fit(p, 'middle')); });
+    var teamStr = players.reduce(function (t, p) { return t + str[p.id]; }, 0) / n;
+    var hfSorted = players.map(function (p) { return hf[p.id]; }).sort(function (x, y) { return y - x; });
+    var handlerBar = hfSorted[Math.min(hfSorted.length - 1, Math.max(1, Math.round(n / 3)))];
+    var ids = players.map(function (p) { return p.id; });
+    var lineups = [];
+    (function gen(start, pick) {
+      if (pick.length === k) { lineups.push(pick.slice()); return; }
+      for (var i = start; i <= n - (k - pick.length); i++) { pick.push(ids[i]); gen(i + 1, pick); pick.pop(); }
+    })(0, []);
+    var usePos = usesPositions(players), byPid = indexRoster(players), shapeOf = {};
+    if (usePos) lineups.forEach(function (lu) { shapeOf[lu.join('|')] = shapeScore(lineupShape(lu.map(function (id) { return byPid[id]; }))); });
+    var isPos = function (id, k2) { return posOf(byPid[id]).indexOf(k2) >= 0; };
+    var teamHas = { pg: ids.some(function (id) { return isPos(id, 'pg'); }), big: ids.some(function (id) { return isPos(id, 'big'); }) };
+    // How short a forced group (plus `free` open spots) is of a point guard and a big.
+    function forcedGap(group, free) {
+      var need = [];
+      if (teamHas.pg && !group.some(function (id) { return isPos(id, 'pg'); })) need.push(3);
+      if (teamHas.big && !group.some(function (id) { return isPos(id, 'big'); })) need.push(1.5);
+      need.sort(function (a, b) { return b - a; });
+      return need.slice(free).reduce(function (t, v) { return t + v; }, 0);
+    }
+    var apLeftAfter = [3, 2, 2, 2, 1, 0, 0, 0];
+    var L = [], nodes = 0;
+
+    function rem(id) { var used = 0; for (var s = 0; s < L.length; s++) if (L[s].indexOf(id) >= 0) used++; return quota[id] - used; }
+    function apc(id) { var c = 0; AP.forEach(function (s) { if (L[s] && L[s].indexOf(id) >= 0) c++; }); return c; }
+    function onS(s, id) { return L[s].indexOf(id) >= 0; }
+
+    function candidates(s) {
+      var left = total - s, R = apLeftAfter[s], isAP = AP.indexOf(s) >= 0;
+      var R0 = function (id) { return R + (isAP ? 1 : 0); };
+      var r = {}, c = {}, mustIn = {}, only = null, need = 0;
+      ids.forEach(function (id) { r[id] = rem(id); c[id] = apc(id); if (r[id] >= left) mustIn[id] = true; });
+      if (s === 1) {
+        var un = ids.filter(function (id) { return !onS(0, id); });
+        if (un.length >= k) { only = {}; un.forEach(function (id) { only[id] = true; }); } else un.forEach(function (id) { mustIn[id] = true; });
+      }
+      if (s === 4) {
+        var nq = ids.filter(function (id) { return !onS(0, id) && !onS(1, id); });
+        if (nq.length <= k) nq.forEach(function (id) { mustIn[id] = true; }); else { only = {}; nq.forEach(function (id) { only[id] = true; }); }
+      }
+      if (s === 5) ids.forEach(function (id) { if (c[id] < min) mustIn[id] = true; });
+      var out = [];
+      for (var li = 0; li < lineups.length; li++) {
+        var lu = lineups[li], inL = {}, ok = true;
+        for (var a = 0; a < lu.length; a++) { var id = lu[a]; inL[id] = true; if (r[id] <= 0 || (only && !only[id])) { ok = false; break; } }
+        if (!ok) continue;
+        for (var mid in mustIn) if (!inL[mid]) { ok = false; break; }
+        if (!ok) continue;
+        // Can every player still reach the All-Play minimum and stay within their shift quota?
+        var sumNeed = 0;
+        for (var b = 0; b < ids.length; b++) {
+          var pid = ids[b], cc = c[pid] + (isAP && inL[pid] ? 1 : 0), rr = r[pid] - (inL[pid] ? 1 : 0);
+          var nd = Math.max(0, min - cc);
+          if (nd > R || nd > rr) { ok = false; break; }
+          sumNeed += nd;
+        }
+        if (!ok || sumNeed > k * R) continue;
+        // Score with the same balance goals as the plain builder.
+        var sc = 0, st = 0, maxH = 0, maxP = 0, nH = 0;
+        for (var d = 0; d < lu.length; d++) {
+          var q = lu[d];
+          if (hf[q] >= handlerBar) nH++;
+          sc += 3 * (r[q] / left);
+          if (isAP) sc += 2 * (Math.max(0, min - c[q]) / R0(q));
+          st += str[q]; if (hf[q] > maxH) maxH = hf[q]; if (pf[q] > maxP) maxP = pf[q];
+        }
+        st /= lu.length;
+        sc -= 4 * Math.abs(st - teamStr);
+        if (usePos) {
+          sc += shapeOf[lu.join('|')] - reservePenalty(players, function (id) { return r[id] - (inL[id] ? 1 : 0); }, left - 1);
+          // All-Play forces some lineups: with 10+ players Q1's second half is five new kids, and whoever
+          // sits all of Q1 starts Q3. Leave a point guard and a big for those forced groups.
+          if (s === 0 && n - k >= k) sc -= forcedGap(ids.filter(function (id) { return !inL[id]; }), 0);
+          if (s === 1) { var sitters = ids.filter(function (id) { return !inL[id] && !onS(0, id); }); if (sitters.length && sitters.length <= k) sc -= forcedGap(sitters, k - sitters.length); }
+        } else {
+          sc += maxH >= handlerBar ? 2.5 : 0;
+          if (nH > 1) sc -= 0.8 * (nH - 1);
+          sc += 0.6 * maxP;
+        }
+        if (s > 0) ids.forEach(function (x) { if (!inL[x] && !onS(s - 1, x) && r[x] > 0) sc -= 2.0; });
+        sc += rand() * 0.05;
+        out.push({ lu: lu, sc: sc });
+      }
+      out.sort(function (x, y) { return y.sc - x.sc; });
+      return out;
+    }
+    function dfs(s) {
+      if (s === total) return true;
+      if (++nodes > 600) return false;
+      var cands = candidates(s);
+      for (var i = 0; i < cands.length && i < 5; i++) {
+        L.push(cands[i].lu);
+        if (dfs(s + 1)) return true;
+        L.pop();
+      }
+      return false;
+    }
+    if (dfs(0)) return L.map(function (l) { return l.slice(); });
+    return null;
+  }
+
+  // ---------- coach's group ratings: who fits with whom ----------
+  var GROUP_RATINGS = [{ v: 1, k: 'rough', label: 'Rough' }, { v: 2, k: 'okay', label: 'Okay' }, { v: 3, k: 'good', label: 'Good' }, { v: 4, k: 'great', label: 'Great' }];
+  function ratingLabel(avg) { var r = GROUP_RATINGS[Math.max(0, Math.min(3, Math.round(avg) - 1))]; return r ? r.label : ''; }
+  function pairKey(a, b) { return a < b ? a + '|' + b : b + '|' + a; }
+  /* Pull every rated shift out of the games (rating 1-4 on the shift, optional fit marks per kid:
+     +1 good fit, -1 not a fit). Scores are shrunk toward zero so one shift doesn't decide anything. */
+  function fitReport(games) {
+    var obs = [];
+    (games || []).forEach(function (g) {
+      (g.shifts || []).forEach(function (t, i) {
+        if (!t || !t.rating) return;
+        var lu = lineupOf(g, i); if (!lu.length) return;
+        obs.push({ g: g, i: i, r: t.rating, lu: lu, fit: t.fit || {}, note: t.rnote || '' });
+      });
+    });
+    var mean = obs.length ? obs.reduce(function (t, o) { return t + o.r; }, 0) / obs.length : 2.5;
+    var players = {}, pairs = {}, groups = {};
+    obs.forEach(function (o) {
+      var d = o.r - mean;
+      o.lu.forEach(function (id, a) {
+        var P = players[id] || (players[id] = { id: id, n: 0, sum: 0, dev: 0, good: 0, bad: 0 });
+        P.n++; P.sum += o.r; P.dev += d;
+        if (o.fit[id] > 0) P.good++; else if (o.fit[id] < 0) P.bad++;
+        for (var b = a + 1; b < o.lu.length; b++) {
+          var k = pairKey(id, o.lu[b]);
+          var Q = pairs[k] || (pairs[k] = { ids: k.split('|'), n: 0, sum: 0, dev: 0 });
+          Q.n++; Q.sum += o.r; Q.dev += d;
+        }
+      });
+      var gk = o.lu.slice().sort().join('|');
+      var G = groups[gk] || (groups[gk] = { ids: o.lu.slice(), n: 0, sum: 0, notes: [], at: [] });
+      G.n++; G.sum += o.r; G.at.push({ g: o.g, i: o.i }); if (o.note) G.notes.push(o.note);
+    });
+    Object.keys(players).forEach(function (k) { var P = players[k]; P.avg = P.sum / P.n; P.score = (P.dev + 0.8 * (P.good - P.bad)) / (P.n + 1); });
+    Object.keys(pairs).forEach(function (k) { var Q = pairs[k]; Q.avg = Q.sum / Q.n; Q.score = Q.dev / (Q.n + 1); });
+    Object.keys(groups).forEach(function (k) { groups[k].avg = groups[k].sum / groups[k].n; });
+    return { n: obs.length, mean: mean, players: players, pairs: pairs, groups: groups };
   }
 
   // ---------- game math ----------
@@ -380,7 +715,7 @@ var CC = (function () {
     function mkGame(id, opp, date, seed, present) {
       var g = { id: id, opponent: opp, date: date, status: 'plan', quarters: 4, spq: 2, offForm: '5out', defForm: '23', present: present, shifts: [], tips: {}, events: [], cur: 0, notes: '', updatedAt: 1 };
       var ps = roster.filter(function (p) { return present.indexOf(p.id) >= 0; });
-      var rot = buildRotation(ps, 8, 5, {}, seed);
+      var rot = buildAllPlayRotation(ps, 5, {}, seed) || buildRotation(ps, 8, 5, {}, seed);
       g.shifts = rot.map(function (l) { return { lineup: l, note: '' }; });
       return g;
     }
@@ -440,6 +775,10 @@ var CC = (function () {
     latestEval: latestEval, firstEval: firstEval, rating: rating, isEvaluated: isEvaluated, strength: strength, fit: fit, bestRoles: bestRoles, topSkill: topSkill,
     nShifts: nShifts, shiftLabel: shiftLabel, lineupOf: lineupOf, assignSpots: assignSpots, positionsFor: positionsFor, indexRoster: indexRoster,
     shiftCounts: shiftCounts, fairness: fairness, buildRotation: buildRotation,
+    LEAGUES: LEAGUES, LEAGUE_ORDER: LEAGUE_ORDER, AP_SHIFTS: AP, leagueOf: leagueOf, allPlayMin: allPlayMin, allPlayFits: allPlayFits, isAllPlayShift: isAllPlayShift,
+    exceptionOpen: exceptionOpen, allPlayCheck: allPlayCheck, buildAllPlayRotation: buildAllPlayRotation,
+    GROUP_RATINGS: GROUP_RATINGS, ratingLabel: ratingLabel, pairKey: pairKey, fitReport: fitReport,
+    POSITIONS: POSITIONS, posOf: posOf, posLabel: posLabel, lineupShape: lineupShape, usesPositions: usesPositions, posBonus: posBonus,
     analyzeGame: analyzeGame, analyzeSeason: analyzeSeason, badgesFor: badgesFor, practiceFocus: practiceFocus, teamFocus: teamFocus,
     exampleState: exampleState, emptyLine: emptyLine
   };
