@@ -212,14 +212,15 @@ async function exportPlanPDF(g, mode) {
   /* ---------- Coach sheet: one page. Every shift as a group of players, then a player table. ---------- */
   if (mode === 'coach') {
   header('Coach sheet');
-  const ROLE_ORDER = { handler: 0, wing: 1, post: 2 };
   // Identical lineups share a group letter.
   const groupOf = {}, letters = []; let nextL = 0;
   for (let i = 0; i < N; i++) { const key = (g.shifts[i].lineup || []).slice().sort().join('|'); if (!key) continue; if (!groupOf[key]) groupOf[key] = String.fromCharCode(65 + nextL++); letters[i] = groupOf[key]; }
   const gap = 8, gx = (W - 2 * M - gap * (spq - 1)) / spq;
   let gy = M + 50;
   doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...ink); doc.text('Rotation by group', M, gy); gy += 6;
-  const boxH = Math.min(102, (412 - gap * (periods - 1)) / periods), lh = Math.min(11.5, (boxH - 30) / Math.max(5, onCourtOf(g)));
+  const boxH = Math.min(106, (424 - gap * (periods - 1)) / periods), rowsPer = Math.max(5, onCourtOf(g)), lh = Math.min(11.6, (boxH - 48) / rowsPer);
+  // A write-in stat grid for each player: points, steals, jump balls, rebounds, assists.
+  const STATS = ['Pts', 'Stl', 'JB', 'Reb', 'Ast'];
   for (let i = 0; i < N; i++) {
     const q = Math.floor(i / spq), j = i % spq, bx = M + j * (gx + gap), by = gy + q * (boxH + gap);
     const isAPs = apOn && CC.isAllPlayShift(g, i);
@@ -230,37 +231,36 @@ async function exportPlanPDF(g, mode) {
     if (letters[i]) { doc.setTextColor(...blue); doc.text('Group ' + letters[i], bx + gx - 7, by + 13, { align: 'right' }); }
     if (isAPs) { doc.setFontSize(7); doc.setTextColor(...orange); doc.text('ALL-PLAY', bx + 7 + doc.getTextWidth(CC.shiftLabel(g, i, true)) * 10 / 7 + 6, by + 13); }
     const lu = (g.shifts[i].lineup || []).filter((id) => byId[id]);
-    const offP = CC.positionsFor(g, i, 'off', Store.s.team.roster), defP = CC.positionsFor(g, i, 'def', Store.s.team.roster);
-    const rows = lu.slice().sort((a, b) => ((ROLE_ORDER[(offP[a] || {}).role] ?? 9) - (ROLE_ORDER[(offP[b] || {}).role] ?? 9)));
-    let ry = by + 26;
-    doc.setFontSize(8.5);
-    if (!rows.length) { doc.setFont('helvetica', 'normal'); doc.setTextColor(...grey); doc.text('No players yet', bx + 7, ry); }
-    rows.forEach((id) => {
-      const p = byId[id];
-      doc.setFont('helvetica', 'bold'); doc.setTextColor(...ink); doc.text('#' + p.number, bx + 7, ry);
-      doc.text(fitText(p.name, gx * 0.23), bx + 7 + gx * 0.09, ry);
-      doc.setFont('helvetica', 'normal'); doc.setTextColor(...grey);
-      doc.text(fitText(CC.posLabel(p), gx * 0.17), bx + 7 + gx * 0.33, ry);
-      doc.setTextColor(...ink);
-      doc.text(fitText((offP[id] || {}).spot || '', gx * 0.22), bx + 7 + gx * 0.51, ry);
-      doc.setTextColor(...blue); doc.text(fitText('D: ' + ((defP[id] || {}).spot || ''), gx * 0.24), bx + 7 + gx * 0.74, ry);
-      ry += lh;
-    });
+    const rows = lu.slice().sort((a, b) => (parseInt(byId[a].number, 10) || 0) - (parseInt(byId[b].number, 10) || 0));
+    const cellW = Math.min(28, (gx * 0.56 - 7) / STATS.length), gridX = bx + gx - 7 - cellW * STATS.length, top = by + 26;
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(6.5); doc.setTextColor(...grey);
+    STATS.forEach((st, k) => doc.text(st, gridX + k * cellW + cellW / 2, top - 3, { align: 'center' }));
+    doc.setDrawColor(190, 198, 210); doc.setLineWidth(0.5);
+    for (let r = 0; r < rowsPer; r++) {
+      const y0 = top + r * lh, base = y0 + lh * 0.72, id = rows[r];
+      doc.setFillColor(255, 255, 255); doc.rect(gridX, y0, cellW * STATS.length, lh, 'FD');
+      for (let k = 1; k < STATS.length; k++) doc.line(gridX + k * cellW, y0, gridX + k * cellW, y0 + lh);
+      if (id) {
+        doc.setFontSize(8.5); doc.setFont('helvetica', 'bold'); doc.setTextColor(...ink);
+        doc.text('#' + byId[id].number, bx + 7, base);
+        doc.text(fitText(byId[id].name, gridX - bx - 7 - 30), bx + 7 + 24, base);
+      } else { doc.line(bx + 7, y0 + lh - 2, gridX - 6, y0 + lh - 2); }
+    }
     doc.setFontSize(7.5); doc.setFont('helvetica', 'normal'); doc.setTextColor(...grey);
     const prev = i ? (g.shifts[i - 1].lineup || []) : null;
     const change = !prev ? 'Starters' : (() => { const inn = lu.filter((x) => !prev.includes(x)).map((x) => byId[x].name), out = prev.filter((x) => byId[x] && !lu.includes(x)).map((x) => byId[x].name); return !inn.length ? 'No change' : inn.length >= lu.length ? 'Whole group changes' : 'In: ' + inn.join(', ') + '   Out: ' + out.join(', '); })();
-    doc.text(fitText(change, gx - 14), bx + 7, by + boxH - (g.shifts[i].note ? 15 : 6));
-    if (g.shifts[i].note) { doc.setTextColor(...ink); doc.text(fitText('Note: ' + g.shifts[i].note, gx - 14), bx + 7, by + boxH - 5); }
+    if (lu.length) doc.text(fitText(change, gx - 14), bx + 7, by + boxH - (g.shifts[i].note ? 12 : 4));
+    if (g.shifts[i].note) { doc.setTextColor(...ink); doc.text(fitText('Note: ' + g.shifts[i].note, gx - 14), bx + 7, by + boxH - 4); }
   }
   // Player table
   let ty = gy + periods * (boxH + gap) + 12;
   const counts = CC.shiftCounts(g, present, false);
   const order = present.slice().sort((a, b) => (parseInt(byId[a].number, 10) || 0) - (parseInt(byId[b].number, 10) || 0));
   const foot = 30, rowH = Math.min(13, (H - M - foot - ty - 14) / Math.max(1, order.length));
-  const colNum = M + 4, colName = M + 26, colPos = M + 94, colDots = M + 144, dotW = 18, colTot = colDots + N * dotW + 14, colAP = colTot + 34, colCmt = colAP + (apOn ? 40 : 0);
+  const colNum = M + 4, colName = M + 26, colDots = M + 110, dotW = 18, colTot = colDots + N * dotW + 14, colAP = colTot + 34, colCmt = colAP + (apOn ? 40 : 0);
   doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...ink); doc.text('Players', M, ty); ty += 12;
   doc.setFontSize(7.5); doc.setTextColor(...grey);
-  doc.text('#', colNum, ty); doc.text('Player', colName, ty); doc.text('Pos', colPos, ty);
+  doc.text('#', colNum, ty); doc.text('Player', colName, ty);
   for (let i = 0; i < N; i++) doc.text(pname + (Math.floor(i / spq) + 1) + (spq > 1 ? String.fromCharCode(97 + (i % spq)) : ''), colDots + i * dotW + dotW / 2, ty, { align: 'center' });
   doc.text('Shifts', colTot, ty, { align: 'center' }); if (apOn) doc.text('All-Play', colAP, ty, { align: 'center' }); doc.text('Comment', colCmt, ty);
   ty += 4;
@@ -269,8 +269,8 @@ async function exportPlanPDF(g, mode) {
     if (r % 2 === 0) { doc.setFillColor(243, 245, 248); doc.rect(M, y, W - 2 * M, rowH, 'F'); }
     const by = y + rowH * 0.7;
     doc.setFontSize(8.5); doc.setFont('helvetica', 'bold'); doc.setTextColor(...ink);
-    doc.text(String(p.number), colNum, by); doc.text(fitText(p.name, 66), colName, by);
-    doc.setFont('helvetica', 'normal'); doc.setTextColor(...grey); doc.text(fitText(CC.posLabel(p), 48), colPos, by);
+    doc.text(String(p.number), colNum, by); doc.text(fitText(p.name, 76), colName, by);
+    doc.setFont('helvetica', 'normal');
     for (let i = 0; i < N; i++) {
       const cx = colDots + i * dotW + dotW / 2;
       if (apOn && CC.isAllPlayShift(g, i)) { doc.setFillColor(255, 236, 222); doc.rect(cx - dotW / 2, y, dotW, rowH, 'F'); }
@@ -282,7 +282,13 @@ async function exportPlanPDF(g, mode) {
   });
   doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...grey);
   const fy = H - M - 8;
-  if (apOn) doc.text(fitText(ap.league.name + ' All-Play: at least ' + ap.min + ' of the 4 half-periods in Q1 and Q3 (shaded). ' + (ap.ok ? 'This plan follows the rules.' : 'Check this plan: it has All-Play problems.'), W - 2 * M), M, fy - 11);
+  if (apOn) {
+    // Shifts left empty on purpose (like Q4) aren't rule problems; say they're not planned yet.
+    const emptyQ = [...new Set(ap.size.filter((x) => x.n === 0).map((x) => pname + (Math.floor(x.s / spq) + 1)))];
+    const fine = !ap.issues.length && !ap.size.some((x) => x.n > 0) && !ap.few;
+    const verdict = fine ? 'This plan follows the rules.' + (emptyQ.length ? ' ' + emptyQ.join(', ') + ' not planned yet.' : '') : 'Check this plan: it has All-Play problems.';
+    doc.text(fitText(ap.league.name + ' All-Play: at least ' + ap.min + ' of the 4 half-periods in Q1 and Q3 (shaded). ' + verdict, W - 2 * M), M, fy - 11);
+  }
   doc.text('Courts for each shift are in the full game plan.', M, fy);
   doc.setProperties({ title: title + ' · coach sheet' });
   const blob1 = doc.output('blob');

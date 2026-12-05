@@ -240,7 +240,17 @@ function aiRotationPrompt(g, notes) {
   });
   const pairs = season.pairs.filter((x) => x.shifts >= 3 && x.ids.every((i) => present.includes(i))).sort((a, b) => b.pm / b.shifts - a.pm / a.shifts);
   const pairTxt = pairs.length ? pairs.slice(0, 4).map((x) => `${playerName(x.ids[0])} + ${playerName(x.ids[1])}: ${signed(x.pm)} over ${x.shifts} shifts`).concat(pairs.slice(-2).map((x) => `${playerName(x.ids[0])} + ${playerName(x.ids[1])}: ${signed(x.pm)} over ${x.shifts} shifts (struggled)`)).join('\n') : 'Not enough shared shifts yet.';
-  return `You are an assistant coach for a youth basketball team (3rd-4th grade, ages 8-10). Plan the playing rotation for the next game.
+  const AGES = { '34': '3rd-4th grade, ages 8-10', '56': '5th-6th grade, ages 10-12', '78': '7th-8th grade, ages 12-14' };
+  // The coach's own group ratings from other games.
+  const FR = CC.fitReport(Object.values(Store.s.games).filter((x) => x.id !== g.id));
+  const inGame = (q) => present.includes(q.ids[0]) && present.includes(q.ids[1]);
+  const pairNames = (list) => list.map((q) => byId[q.ids[0]].name + ' + ' + byId[q.ids[1]].name + ' (' + CC.ratingLabel(q.avg) + ', ' + q.n + ' shift' + (q.n === 1 ? '' : 's') + ')').join('; ');
+  const goodPairs = Object.values(FR.pairs).filter((q) => q.score > 0.3 && inGame(q)).sort((a, b) => b.score - a.score).slice(0, 6);
+  const roughPairs = Object.values(FR.pairs).filter((q) => q.score < -0.3 && inGame(q)).sort((a, b) => a.score - b.score).slice(0, 6);
+  const notFit = Object.values(FR.players).filter((p) => p.bad > p.good && byId[p.id] && present.includes(p.id)).map((p) => byId[p.id].name);
+  const fitLine = FR.n ? `
+6. The coach rated ${FR.n} groups in past games (soft goal, never break a rule for it). Pairs that worked: ${pairNames(goodPairs) || 'none clear yet'}. Pairs that struggled: ${pairNames(roughPairs) || 'none clear yet'}.${notFit.length ? ' Marked "not a fit" in a group more than "good fit": ' + notFit.join(', ') + ', so try them with different teammates.' : ''} Pair the ones that worked where you can and avoid repeating the ones that struggled.` : '';
+  return `You are an assistant coach for a youth basketball team (${AGES[leagueNow().grade] || 'youth league'}). Plan the playing rotation for the next game.
 
 RULES (must follow):
 - ${N} shifts in order: ${Array.from({ length: N }, (_, i) => CC.shiftLabel(g, i, true)).join(', ')}.
@@ -252,7 +262,7 @@ GOALS, in order:
 2. ${CC.usesPositions(present.map((id) => byId[id])) ? "Positions set by the coach: every shift needs a Point guard and at least one Big, ideally 1 Point guard, 2 Shooting guards and 2 Bigs. Players listed with more than one position can fill either." : 'At least one capable ball handler (Dribbling 3+) on the court every shift whenever possible.'}
 3. Mix stronger and newer players so no shift is all beginners or all stars.
 4. Avoid anyone sitting two shifts in a row.
-5. Use what the data shows about groups that played well together, but treat 1-2 shifts as weak evidence.
+5. Use what the data shows about groups that played well together, but treat 1-2 shifts as weak evidence.${fitLine}
 
 Coach's notes for this game: ${notes ? '"' + notes + '"' : 'none'}
 Opponent: ${g.opponent}

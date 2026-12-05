@@ -540,6 +540,45 @@ var CC = (function () {
     return null;
   }
 
+  // ---------- coach's group ratings: who fits with whom ----------
+  var GROUP_RATINGS = [{ v: 1, k: 'rough', label: 'Rough' }, { v: 2, k: 'okay', label: 'Okay' }, { v: 3, k: 'good', label: 'Good' }, { v: 4, k: 'great', label: 'Great' }];
+  function ratingLabel(avg) { var r = GROUP_RATINGS[Math.max(0, Math.min(3, Math.round(avg) - 1))]; return r ? r.label : ''; }
+  function pairKey(a, b) { return a < b ? a + '|' + b : b + '|' + a; }
+  /* Pull every rated shift out of the games (rating 1-4 on the shift, optional fit marks per kid:
+     +1 good fit, -1 not a fit). Scores are shrunk toward zero so one shift doesn't decide anything. */
+  function fitReport(games) {
+    var obs = [];
+    (games || []).forEach(function (g) {
+      (g.shifts || []).forEach(function (t, i) {
+        if (!t || !t.rating) return;
+        var lu = lineupOf(g, i); if (!lu.length) return;
+        obs.push({ g: g, i: i, r: t.rating, lu: lu, fit: t.fit || {}, note: t.rnote || '' });
+      });
+    });
+    var mean = obs.length ? obs.reduce(function (t, o) { return t + o.r; }, 0) / obs.length : 2.5;
+    var players = {}, pairs = {}, groups = {};
+    obs.forEach(function (o) {
+      var d = o.r - mean;
+      o.lu.forEach(function (id, a) {
+        var P = players[id] || (players[id] = { id: id, n: 0, sum: 0, dev: 0, good: 0, bad: 0 });
+        P.n++; P.sum += o.r; P.dev += d;
+        if (o.fit[id] > 0) P.good++; else if (o.fit[id] < 0) P.bad++;
+        for (var b = a + 1; b < o.lu.length; b++) {
+          var k = pairKey(id, o.lu[b]);
+          var Q = pairs[k] || (pairs[k] = { ids: k.split('|'), n: 0, sum: 0, dev: 0 });
+          Q.n++; Q.sum += o.r; Q.dev += d;
+        }
+      });
+      var gk = o.lu.slice().sort().join('|');
+      var G = groups[gk] || (groups[gk] = { ids: o.lu.slice(), n: 0, sum: 0, notes: [], at: [] });
+      G.n++; G.sum += o.r; G.at.push({ g: o.g, i: o.i }); if (o.note) G.notes.push(o.note);
+    });
+    Object.keys(players).forEach(function (k) { var P = players[k]; P.avg = P.sum / P.n; P.score = (P.dev + 0.8 * (P.good - P.bad)) / (P.n + 1); });
+    Object.keys(pairs).forEach(function (k) { var Q = pairs[k]; Q.avg = Q.sum / Q.n; Q.score = Q.dev / (Q.n + 1); });
+    Object.keys(groups).forEach(function (k) { groups[k].avg = groups[k].sum / groups[k].n; });
+    return { n: obs.length, mean: mean, players: players, pairs: pairs, groups: groups };
+  }
+
   // ---------- game math ----------
   function emptyLine() { return { pts: 0, fgm: 0, fga: 0, ftm: 0, fta: 0, reb: 0, stl: 0, ast: 0, hus: 0, to: 0, shifts: 0, pm: 0, onUs: 0, onThem: 0 }; }
   function analyzeGame(game) {
@@ -738,6 +777,7 @@ var CC = (function () {
     shiftCounts: shiftCounts, fairness: fairness, buildRotation: buildRotation,
     LEAGUES: LEAGUES, LEAGUE_ORDER: LEAGUE_ORDER, AP_SHIFTS: AP, leagueOf: leagueOf, allPlayMin: allPlayMin, allPlayFits: allPlayFits, isAllPlayShift: isAllPlayShift,
     exceptionOpen: exceptionOpen, allPlayCheck: allPlayCheck, buildAllPlayRotation: buildAllPlayRotation,
+    GROUP_RATINGS: GROUP_RATINGS, ratingLabel: ratingLabel, pairKey: pairKey, fitReport: fitReport,
     POSITIONS: POSITIONS, posOf: posOf, posLabel: posLabel, lineupShape: lineupShape, usesPositions: usesPositions, posBonus: posBonus,
     analyzeGame: analyzeGame, analyzeSeason: analyzeSeason, badgesFor: badgesFor, practiceFocus: practiceFocus, teamFocus: teamFocus,
     exampleState: exampleState, emptyLine: emptyLine

@@ -649,6 +649,43 @@ textarea.recap { width: 100%; min-height: 240px; padding: 12px; border-radius: 1
 .tip-input::placeholder { color: var(--muted); font-style: normal; opacity: .75; }
 .tip-input:focus { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 1px; font-style: normal; }
 
+/* ---------- group ratings and fit report ---------- */
+.rate-list { display: flex; flex-direction: column; gap: 10px; }
+.rate-row { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); border-left-width: 5px; }
+.rate-row.r1 { border-left-color: var(--bad); }
+.rate-row.r2 { border-left-color: var(--warn); }
+.rate-row.r3 { border-left-color: color-mix(in srgb, var(--good) 65%, var(--line)); }
+.rate-row.r4 { border-left-color: var(--good); }
+.rate-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.rate-btns { display: flex; gap: 4px; flex-wrap: wrap; }
+.rate-btn { min-height: 38px; padding: 6px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font-weight: 700; font-size: .88rem; cursor: pointer; }
+.rate-btn.on { color: #fff; }
+.rate-btn.rough.on { background: var(--bad); border-color: var(--bad); }
+.rate-btn.okay.on { background: var(--warn); border-color: var(--warn); }
+.rate-btn.good.on { background: color-mix(in srgb, var(--good) 75%, #000 0%); border-color: var(--good); opacity: .85; }
+.rate-btn.great.on { background: var(--good); border-color: var(--good); }
+.fit-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.fit-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 2px 10px 2px 2px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink); font-weight: 700; font-size: .88rem; cursor: pointer; }
+.fit-chip.good { background: color-mix(in srgb, var(--good) 16%, var(--surface)); border-color: var(--good); }
+.fit-chip.bad { background: color-mix(in srgb, var(--bad) 12%, var(--surface)); border-color: var(--bad); }
+.fit-mark { font-size: 1rem; }
+.fit-chip.good .fit-mark { color: var(--good); }
+.fit-chip.bad .fit-mark { color: var(--bad); }
+.fit-tag { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .8rem; font-weight: 800; white-space: nowrap; background: var(--surface-2); color: var(--muted); }
+.fit-tag.good { background: color-mix(in srgb, var(--good) 16%, transparent); color: var(--good); }
+.fit-tag.bad { background: color-mix(in srgb, var(--bad) 12%, transparent); color: var(--bad); }
+.fit-tag.mixed { background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn); }
+.fit-groups { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+
+.fit-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; }
+.fit-list li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.fit-list li:last-child { border-bottom: 0; }
+.fit-list .grow { min-width: 0; }
+.fit-sub { display: block; font-size: .82rem; color: var(--muted); }
+.fit-tag.lean-good { background: color-mix(in srgb, var(--good) 8%, transparent); color: var(--good); border: 1px dashed color-mix(in srgb, var(--good) 50%, transparent); }
+.fit-tag.lean-bad { background: color-mix(in srgb, var(--bad) 6%, transparent); color: var(--bad); border: 1px dashed color-mix(in srgb, var(--bad) 45%, transparent); }
+.group-row { flex-wrap: wrap; }
+
 </style>
 </head>
 <body>
@@ -1201,6 +1238,45 @@ var CC = (function () {
     return null;
   }
 
+  // ---------- coach's group ratings: who fits with whom ----------
+  var GROUP_RATINGS = [{ v: 1, k: 'rough', label: 'Rough' }, { v: 2, k: 'okay', label: 'Okay' }, { v: 3, k: 'good', label: 'Good' }, { v: 4, k: 'great', label: 'Great' }];
+  function ratingLabel(avg) { var r = GROUP_RATINGS[Math.max(0, Math.min(3, Math.round(avg) - 1))]; return r ? r.label : ''; }
+  function pairKey(a, b) { return a < b ? a + '|' + b : b + '|' + a; }
+  /* Pull every rated shift out of the games (rating 1-4 on the shift, optional fit marks per kid:
+     +1 good fit, -1 not a fit). Scores are shrunk toward zero so one shift doesn't decide anything. */
+  function fitReport(games) {
+    var obs = [];
+    (games || []).forEach(function (g) {
+      (g.shifts || []).forEach(function (t, i) {
+        if (!t || !t.rating) return;
+        var lu = lineupOf(g, i); if (!lu.length) return;
+        obs.push({ g: g, i: i, r: t.rating, lu: lu, fit: t.fit || {}, note: t.rnote || '' });
+      });
+    });
+    var mean = obs.length ? obs.reduce(function (t, o) { return t + o.r; }, 0) / obs.length : 2.5;
+    var players = {}, pairs = {}, groups = {};
+    obs.forEach(function (o) {
+      var d = o.r - mean;
+      o.lu.forEach(function (id, a) {
+        var P = players[id] || (players[id] = { id: id, n: 0, sum: 0, dev: 0, good: 0, bad: 0 });
+        P.n++; P.sum += o.r; P.dev += d;
+        if (o.fit[id] > 0) P.good++; else if (o.fit[id] < 0) P.bad++;
+        for (var b = a + 1; b < o.lu.length; b++) {
+          var k = pairKey(id, o.lu[b]);
+          var Q = pairs[k] || (pairs[k] = { ids: k.split('|'), n: 0, sum: 0, dev: 0 });
+          Q.n++; Q.sum += o.r; Q.dev += d;
+        }
+      });
+      var gk = o.lu.slice().sort().join('|');
+      var G = groups[gk] || (groups[gk] = { ids: o.lu.slice(), n: 0, sum: 0, notes: [], at: [] });
+      G.n++; G.sum += o.r; G.at.push({ g: o.g, i: o.i }); if (o.note) G.notes.push(o.note);
+    });
+    Object.keys(players).forEach(function (k) { var P = players[k]; P.avg = P.sum / P.n; P.score = (P.dev + 0.8 * (P.good - P.bad)) / (P.n + 1); });
+    Object.keys(pairs).forEach(function (k) { var Q = pairs[k]; Q.avg = Q.sum / Q.n; Q.score = Q.dev / (Q.n + 1); });
+    Object.keys(groups).forEach(function (k) { groups[k].avg = groups[k].sum / groups[k].n; });
+    return { n: obs.length, mean: mean, players: players, pairs: pairs, groups: groups };
+  }
+
   // ---------- game math ----------
   function emptyLine() { return { pts: 0, fgm: 0, fga: 0, ftm: 0, fta: 0, reb: 0, stl: 0, ast: 0, hus: 0, to: 0, shifts: 0, pm: 0, onUs: 0, onThem: 0 }; }
   function analyzeGame(game) {
@@ -1399,6 +1475,7 @@ var CC = (function () {
     shiftCounts: shiftCounts, fairness: fairness, buildRotation: buildRotation,
     LEAGUES: LEAGUES, LEAGUE_ORDER: LEAGUE_ORDER, AP_SHIFTS: AP, leagueOf: leagueOf, allPlayMin: allPlayMin, allPlayFits: allPlayFits, isAllPlayShift: isAllPlayShift,
     exceptionOpen: exceptionOpen, allPlayCheck: allPlayCheck, buildAllPlayRotation: buildAllPlayRotation,
+    GROUP_RATINGS: GROUP_RATINGS, ratingLabel: ratingLabel, pairKey: pairKey, fitReport: fitReport,
     POSITIONS: POSITIONS, posOf: posOf, posLabel: posLabel, lineupShape: lineupShape, usesPositions: usesPositions, posBonus: posBonus,
     analyzeGame: analyzeGame, analyzeSeason: analyzeSeason, badgesFor: badgesFor, practiceFocus: practiceFocus, teamFocus: teamFocus,
     exampleState: exampleState, emptyLine: emptyLine
@@ -2549,7 +2626,17 @@ function aiRotationPrompt(g, notes) {
   });
   const pairs = season.pairs.filter((x) => x.shifts >= 3 && x.ids.every((i) => present.includes(i))).sort((a, b) => b.pm / b.shifts - a.pm / a.shifts);
   const pairTxt = pairs.length ? pairs.slice(0, 4).map((x) => `${playerName(x.ids[0])} + ${playerName(x.ids[1])}: ${signed(x.pm)} over ${x.shifts} shifts`).concat(pairs.slice(-2).map((x) => `${playerName(x.ids[0])} + ${playerName(x.ids[1])}: ${signed(x.pm)} over ${x.shifts} shifts (struggled)`)).join('\n') : 'Not enough shared shifts yet.';
-  return `You are an assistant coach for a youth basketball team (3rd-4th grade, ages 8-10). Plan the playing rotation for the next game.
+  const AGES = { '34': '3rd-4th grade, ages 8-10', '56': '5th-6th grade, ages 10-12', '78': '7th-8th grade, ages 12-14' };
+  // The coach's own group ratings from other games.
+  const FR = CC.fitReport(Object.values(Store.s.games).filter((x) => x.id !== g.id));
+  const inGame = (q) => present.includes(q.ids[0]) && present.includes(q.ids[1]);
+  const pairNames = (list) => list.map((q) => byId[q.ids[0]].name + ' + ' + byId[q.ids[1]].name + ' (' + CC.ratingLabel(q.avg) + ', ' + q.n + ' shift' + (q.n === 1 ? '' : 's') + ')').join('; ');
+  const goodPairs = Object.values(FR.pairs).filter((q) => q.score > 0.3 && inGame(q)).sort((a, b) => b.score - a.score).slice(0, 6);
+  const roughPairs = Object.values(FR.pairs).filter((q) => q.score < -0.3 && inGame(q)).sort((a, b) => a.score - b.score).slice(0, 6);
+  const notFit = Object.values(FR.players).filter((p) => p.bad > p.good && byId[p.id] && present.includes(p.id)).map((p) => byId[p.id].name);
+  const fitLine = FR.n ? `
+6. The coach rated ${FR.n} groups in past games (soft goal, never break a rule for it). Pairs that worked: ${pairNames(goodPairs) || 'none clear yet'}. Pairs that struggled: ${pairNames(roughPairs) || 'none clear yet'}.${notFit.length ? ' Marked "not a fit" in a group more than "good fit": ' + notFit.join(', ') + ', so try them with different teammates.' : ''} Pair the ones that worked where you can and avoid repeating the ones that struggled.` : '';
+  return `You are an assistant coach for a youth basketball team (${AGES[leagueNow().grade] || 'youth league'}). Plan the playing rotation for the next game.
 
 RULES (must follow):
 - ${N} shifts in order: ${Array.from({ length: N }, (_, i) => CC.shiftLabel(g, i, true)).join(', ')}.
@@ -2561,7 +2648,7 @@ GOALS, in order:
 2. ${CC.usesPositions(present.map((id) => byId[id])) ? "Positions set by the coach: every shift needs a Point guard and at least one Big, ideally 1 Point guard, 2 Shooting guards and 2 Bigs. Players listed with more than one position can fill either." : 'At least one capable ball handler (Dribbling 3+) on the court every shift whenever possible.'}
 3. Mix stronger and newer players so no shift is all beginners or all stars.
 4. Avoid anyone sitting two shifts in a row.
-5. Use what the data shows about groups that played well together, but treat 1-2 shifts as weak evidence.
+5. Use what the data shows about groups that played well together, but treat 1-2 shifts as weak evidence.${fitLine}
 
 Coach's notes for this game: ${notes ? '"' + notes + '"' : 'none'}
 Opponent: ${g.opponent}
@@ -2963,10 +3050,13 @@ function ReviewTab({ gameId, setGameId }) {
   const s = useStore();
   const [scope, setScope] = useState('game');
   const tracked = (g) => g.status !== 'plan' || (g.events || []).length;
-  const g = s.games[gameId] && tracked(s.games[gameId]) ? s.games[gameId] : sortedGames().find(tracked);
+  // Games played without live stats still show here, so the coach can rate each group.
+  const played = (g) => tracked(g) || ((g.date || '') <= todayISO() && (g.shifts || []).some((t) => (t.lineup || []).length));
+  const g = s.games[gameId] && played(s.games[gameId]) ? s.games[gameId] : sortedGames().find(played);
   const season = useMemo(() => CC.analyzeSeason(Object.values(s.games)), [s.games]);
   const byId = rosterById();
-  if (!g) return html`<section class="tab-page"><h1 class="display">Review</h1><div class="empty">Track a game on Game day and the review shows up here.</div></section>`;
+  if (!g) return html`<section class="tab-page"><h1 class="display">Review</h1><div class="empty">After a game with a rotation, you can rate each group here. Track the game on Game day to get stats too.</div></section>`;
+  const hasStats = tracked(g), showStats = scope === 'game' ? hasStats : season.games.length > 0;
   const A = CC.analyzeGame(g.status === 'final' ? g : { ...g, status: 'live' });
   const result = A.us > A.them ? 'Win' : A.us < A.them ? 'Loss' : 'Tie';
   const L = scope === 'game' ? A.lineups.map((x) => ({ ...x, n: x.shifts.length })) : season.lineups.map((x) => ({ ...x, n: x.shifts }));
@@ -2981,15 +3071,18 @@ function ReviewTab({ gameId, setGameId }) {
   const fair = CC.shiftCounts(g, (g.present || []).filter((id) => byId[id]), true);
   const fv = Object.values(fair);
   return html`<section class="tab-page">
-    <div class="page-head"><div><h1 class="display">${scope === 'game' ? 'vs ' + g.opponent : 'Season review'}</h1><p class="muted">${scope === 'game' ? fmtDate(g.date) + (g.status === 'final' ? '' : ' · in progress') : season.games.length + ' tracked games · ' + season.record.w + '-' + season.record.l + (season.record.t ? '-' + season.record.t : '')}</p></div>
+    <div class="page-head"><div><h1 class="display">${scope === 'game' ? 'vs ' + g.opponent : 'Season review'}</h1><p class="muted">${scope === 'game' ? fmtDate(g.date) + (!hasStats ? ' · no stats tracked' : g.status === 'final' ? '' : ' · in progress') : season.games.length + ' tracked games · ' + season.record.w + '-' + season.record.l + (season.record.t ? '-' + season.record.t : '')}</p></div>
       <div class="row gap wrap"><div class="seg two"><button class=${'seg-btn' + (scope === 'game' ? ' on' : '')} onClick=${() => setScope('game')}>This game</button><button class=${'seg-btn' + (scope === 'season' ? ' on' : '')} onClick=${() => setScope('season')}>Season</button></div>
-      ${scope === 'game' ? html`<${GamePicker} gameId=${g.id} setGameId=${setGameId} filter=${tracked} />` : null}</div></div>
-    ${scope === 'game' ? html`<div class="summary-strip">
+      ${scope === 'game' ? html`<${GamePicker} gameId=${g.id} setGameId=${setGameId} filter=${played} />` : null}</div></div>
+    ${scope === 'game' && hasStats ? html`<div class="summary-strip">
       <div class=${'result ' + result.toLowerCase()}><span class="display big">${A.us}–${A.them}</span><span>${result}</span></div>
       <div class="quarters">${A.byQuarter.map((q, i) => html`<div class="qbox"><span class="muted small">${(g.quarters || 4) === 2 ? 'H' : 'Q'}${i + 1}</span><b>${q.us}–${q.them}</b></div>`)}</div>
       <div class=${'fair-mini ' + (fv.length && Math.max(...fv) - Math.min(...fv) <= 1 ? 'good' : 'warn')}><span class="muted small">Playing time</span><b>${fv.length ? (Math.min(...fv) === Math.max(...fv) ? fv[0] + ' shifts each' : Math.min(...fv) + '–' + Math.max(...fv) + ' shifts') : '–'}</b></div>
     </div>
     <div class="panel"><${ShiftChart} g=${g} A=${A} /></div>` : null}
+    ${scope === 'game' ? html`<${RateGroups} g=${g} />` : null}
+    <${FitReport} games=${scope === 'game' ? [g] : Object.values(s.games)} scope=${scope} />
+    ${showStats ? html`
     <div class="review-grid">
       <div class="panel">
         <h2>Which groups worked</h2>
@@ -3016,10 +3109,65 @@ function ReviewTab({ gameId, setGameId }) {
         })}</tr>`; })}</tbody></table></div>
       ${scope === 'game' && A.teamUnassigned ? html`<p class="small muted">${A.teamUnassigned} team points weren't credited to a player.</p>` : null}
     </div>
-    <${PlaysReview} games=${scope === 'game' ? [g] : season.games} title=${scope === 'game' ? 'Plays this game' : 'Which plays work'} />
-    ${scope === 'game' ? html`<${AIReview} g=${g} A=${A} season=${season} />` : null}
-    ${scope === 'game' ? html`<${ParentRecap} g=${g} A=${A} season=${season} />` : null}
+    <${PlaysReview} games=${scope === 'game' ? [g] : season.games} title=${scope === 'game' ? 'Plays this game' : 'Which plays work'} />` : null}
+    ${scope === 'game' && hasStats ? html`<${AIReview} g=${g} A=${A} season=${season} />` : null}
+    ${scope === 'game' && hasStats ? html`<${ParentRecap} g=${g} A=${A} season=${season} />` : null}
   </section>`;
+}
+
+/* ---------- the coach rates each group after a game ---------- */
+function RateGroups({ g }) {
+  const byId = rosterById(), N = CC.nShifts(g), rows = [];
+  for (let i = 0; i < N; i++) { const lu = CC.lineupOf(g, i).filter((id) => byId[id]); if (lu.length) rows.push([i, lu]); }
+  const rated = rows.filter(([i]) => g.shifts[i].rating).length;
+  const upd = (i, f) => Store.change((st) => { f(st.games[g.id].shifts[i]); }, [g.id]);
+  const rate = (i, v) => upd(i, (t) => { if (t.rating === v) delete t.rating; else t.rating = v; });
+  const mark = (i, id) => upd(i, (t) => { const f = { ...(t.fit || {}) }; f[id] = f[id] > 0 ? -1 : f[id] < 0 ? 0 : 1; if (!f[id]) delete f[id]; t.fit = f; });
+  const note = (i, v) => upd(i, (t) => { const x = String(v || '').trim().slice(0, 200); if (x) t.rnote = x; else delete t.rnote; });
+  return html`<div class="panel">
+    <div class="panel-head"><h2>Rate each group</h2><span class="small muted">${rated} of ${rows.length} rated</span></div>
+    <p class="small muted">How did each group play together? Tap a player once for a good fit (✓) in that group, twice for not a fit (✕), three times to clear. Only you see this.</p>
+    <div class="rate-list">${rows.map(([i, lu]) => { const t = g.shifts[i], f = t.fit || {}; return html`<div class=${'rate-row' + (t.rating ? ' r' + t.rating : '')} key=${i}>
+      <div class="rate-head"><b>${CC.shiftLabel(g, i, true)}</b>
+        <div class="rate-btns" role="group" aria-label=${'Rate ' + CC.shiftLabel(g, i, true)}>${CC.GROUP_RATINGS.map((r) => html`<button type="button" class=${'rate-btn ' + r.k + (t.rating === r.v ? ' on' : '')} aria-pressed=${t.rating === r.v} onClick=${() => rate(i, r.v)}>${r.label}</button>`)}</div></div>
+      <div class="fit-chips">${lu.map((id) => html`<button type="button" class=${'fit-chip' + (f[id] > 0 ? ' good' : f[id] < 0 ? ' bad' : '')} aria-label=${byId[id].name + (f[id] > 0 ? ': good fit' : f[id] < 0 ? ': not a fit' : '')} onClick=${() => mark(i, id)}><${Avatar} p=${byId[id]} size=${26} /><span>${byId[id].name}</span>${f[id] ? html`<b class="fit-mark">${f[id] > 0 ? '✓' : '✕'}</b>` : null}</button>`)}</div>
+      <input class="tip-input" key=${i + ':' + (t.rnote || '')} value=${t.rnote || ''} maxlength="200" placeholder="What worked or didn't (optional)" aria-label=${'Note for ' + CC.shiftLabel(g, i, true)} onChange=${(e) => note(i, e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') e.target.blur(); }} />
+    </div>`; })}</div>
+  </div>`;
+}
+
+function FitReport({ games, scope }) {
+  const byId = rosterById();
+  const R = CC.fitReport(games);
+  if (!R.n) return html`<div class="panel"><h2>Who fits</h2><p class="muted">${scope === 'game' ? 'Rate the groups above and this shows who fits where.' : 'Rate the groups after each game and this builds up over the season.'}</p></div>`;
+  // Firm labels need 3+ rated groups or the coach's own marks; otherwise it's only leaning one way.
+  const verdict = (p) => {
+    const firm = p.n >= 3 || p.good + p.bad > 0;
+    if (p.n < 2 && !firm) return ['early', 'Too early'];
+    if (p.score >= 0.25) return firm ? ['good', 'Good fit'] : ['lean-good', 'Leaning good'];
+    if (p.score <= -0.25) return firm ? ['bad', 'Not a fit yet'] : ['lean-bad', 'Leaning rough'];
+    return ['mixed', 'Mixed'];
+  };
+  const players = Object.values(R.players).filter((p) => byId[p.id]).sort((a, b) => b.score - a.score);
+  const pairs = Object.values(R.pairs).filter((q) => byId[q.ids[0]] && byId[q.ids[1]]);
+  const top = pairs.filter((q) => q.score > 0.15).sort((a, b) => b.score - a.score || b.n - a.n).slice(0, 4);
+  const low = pairs.filter((q) => q.score < -0.15).sort((a, b) => a.score - b.score || b.n - a.n).slice(0, 4);
+  const groups = Object.values(R.groups).filter((G) => G.ids.every((id) => byId[id])).sort((a, b) => b.avg - a.avg || b.n - a.n);
+  const pairRow = (q) => html`<div class="pair-row"><${Faces} ids=${q.ids} size=${28} /><span class="grow">${byId[q.ids[0]].name} + ${byId[q.ids[1]].name}</span><span class="small">${CC.ratingLabel(q.avg)}</span><span class="muted small">${q.n} ${q.n === 1 ? 'group' : 'groups'}</span></div>`;
+  return html`<div class="panel">
+    <h2>Who fits</h2>
+    <p class="small muted">From ${R.n} rated ${R.n === 1 ? 'group' : 'groups'}${scope === 'season' ? ' across the season' : ''}. Each girl's groups are compared with your average rating (${CC.ratingLabel(R.mean)}), and your ✓ and ✕ marks count extra. One game is a first look, so it gets more reliable as you rate more games.</p>
+    <ul class="fit-list">${players.map((p) => { const [k, label] = verdict(p); const pl = byId[p.id]; return html`<li>
+      <${Avatar} p=${pl} size=${34} />
+      <span class="grow"><b>${pl.name}</b>${CC.posLabel(pl) ? html` <span class="muted small">${CC.posLabel(pl)}</span>` : null}
+        <span class="fit-sub">${p.n} ${p.n === 1 ? 'group' : 'groups'} · usually ${CC.ratingLabel(p.avg)}${p.good ? ' · ' + p.good + ' ✓' : ''}${p.bad ? ' · ' + p.bad + ' ✕' : ''}</span></span>
+      <span class=${'fit-tag ' + k}>${label}</span></li>`; })}</ul>
+    ${top.length || low.length ? html`<div class="pairs">
+      ${top.length ? html`<div><span class="eyebrow good-text">Pairs you rated well</span>${top.map(pairRow)}</div>` : null}
+      ${low.length ? html`<div><span class="eyebrow warn-text">Pairs to split up for now</span>${low.map(pairRow)}</div>` : null}
+    </div>` : null}
+    ${groups.length ? html`<div class="fit-groups"><span class="eyebrow">Groups you rated</span>${groups.slice(0, 8).map((G) => html`<div class="pair-row group-row"><span class="small"><b>${scope === 'game' ? G.at.map((x) => CC.shiftLabel(x.g, x.i)).join(', ') : G.n + (G.n === 1 ? ' shift' : ' shifts')}</b></span><${Faces} ids=${G.ids} size=${24} /><span class="grow small muted">${G.notes[0] ? '"' + G.notes[0] + '"' : ''}</span><span class=${'fit-tag ' + (G.avg >= 3 ? 'good' : G.avg < 2 ? 'bad' : 'mixed')}>${CC.ratingLabel(G.avg)}</span>${G.n > 1 ? html`<span class="muted small">×${G.n}</span>` : null}</div>`)}</div>` : null}
+  </div>`;
 }
 
 /* ---------- Grow: development, positions, practice ---------- */
@@ -3236,14 +3384,15 @@ async function exportPlanPDF(g, mode) {
   /* ---------- Coach sheet: one page. Every shift as a group of players, then a player table. ---------- */
   if (mode === 'coach') {
   header('Coach sheet');
-  const ROLE_ORDER = { handler: 0, wing: 1, post: 2 };
   // Identical lineups share a group letter.
   const groupOf = {}, letters = []; let nextL = 0;
   for (let i = 0; i < N; i++) { const key = (g.shifts[i].lineup || []).slice().sort().join('|'); if (!key) continue; if (!groupOf[key]) groupOf[key] = String.fromCharCode(65 + nextL++); letters[i] = groupOf[key]; }
   const gap = 8, gx = (W - 2 * M - gap * (spq - 1)) / spq;
   let gy = M + 50;
   doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...ink); doc.text('Rotation by group', M, gy); gy += 6;
-  const boxH = Math.min(102, (412 - gap * (periods - 1)) / periods), lh = Math.min(11.5, (boxH - 30) / Math.max(5, onCourtOf(g)));
+  const boxH = Math.min(106, (424 - gap * (periods - 1)) / periods), rowsPer = Math.max(5, onCourtOf(g)), lh = Math.min(11.6, (boxH - 48) / rowsPer);
+  // A write-in stat grid for each player: points, steals, jump balls, rebounds, assists.
+  const STATS = ['Pts', 'Stl', 'JB', 'Reb', 'Ast'];
   for (let i = 0; i < N; i++) {
     const q = Math.floor(i / spq), j = i % spq, bx = M + j * (gx + gap), by = gy + q * (boxH + gap);
     const isAPs = apOn && CC.isAllPlayShift(g, i);
@@ -3254,37 +3403,36 @@ async function exportPlanPDF(g, mode) {
     if (letters[i]) { doc.setTextColor(...blue); doc.text('Group ' + letters[i], bx + gx - 7, by + 13, { align: 'right' }); }
     if (isAPs) { doc.setFontSize(7); doc.setTextColor(...orange); doc.text('ALL-PLAY', bx + 7 + doc.getTextWidth(CC.shiftLabel(g, i, true)) * 10 / 7 + 6, by + 13); }
     const lu = (g.shifts[i].lineup || []).filter((id) => byId[id]);
-    const offP = CC.positionsFor(g, i, 'off', Store.s.team.roster), defP = CC.positionsFor(g, i, 'def', Store.s.team.roster);
-    const rows = lu.slice().sort((a, b) => ((ROLE_ORDER[(offP[a] || {}).role] ?? 9) - (ROLE_ORDER[(offP[b] || {}).role] ?? 9)));
-    let ry = by + 26;
-    doc.setFontSize(8.5);
-    if (!rows.length) { doc.setFont('helvetica', 'normal'); doc.setTextColor(...grey); doc.text('No players yet', bx + 7, ry); }
-    rows.forEach((id) => {
-      const p = byId[id];
-      doc.setFont('helvetica', 'bold'); doc.setTextColor(...ink); doc.text('#' + p.number, bx + 7, ry);
-      doc.text(fitText(p.name, gx * 0.23), bx + 7 + gx * 0.09, ry);
-      doc.setFont('helvetica', 'normal'); doc.setTextColor(...grey);
-      doc.text(fitText(CC.posLabel(p), gx * 0.17), bx + 7 + gx * 0.33, ry);
-      doc.setTextColor(...ink);
-      doc.text(fitText((offP[id] || {}).spot || '', gx * 0.22), bx + 7 + gx * 0.51, ry);
-      doc.setTextColor(...blue); doc.text(fitText('D: ' + ((defP[id] || {}).spot || ''), gx * 0.24), bx + 7 + gx * 0.74, ry);
-      ry += lh;
-    });
+    const rows = lu.slice().sort((a, b) => (parseInt(byId[a].number, 10) || 0) - (parseInt(byId[b].number, 10) || 0));
+    const cellW = Math.min(28, (gx * 0.56 - 7) / STATS.length), gridX = bx + gx - 7 - cellW * STATS.length, top = by + 26;
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(6.5); doc.setTextColor(...grey);
+    STATS.forEach((st, k) => doc.text(st, gridX + k * cellW + cellW / 2, top - 3, { align: 'center' }));
+    doc.setDrawColor(190, 198, 210); doc.setLineWidth(0.5);
+    for (let r = 0; r < rowsPer; r++) {
+      const y0 = top + r * lh, base = y0 + lh * 0.72, id = rows[r];
+      doc.setFillColor(255, 255, 255); doc.rect(gridX, y0, cellW * STATS.length, lh, 'FD');
+      for (let k = 1; k < STATS.length; k++) doc.line(gridX + k * cellW, y0, gridX + k * cellW, y0 + lh);
+      if (id) {
+        doc.setFontSize(8.5); doc.setFont('helvetica', 'bold'); doc.setTextColor(...ink);
+        doc.text('#' + byId[id].number, bx + 7, base);
+        doc.text(fitText(byId[id].name, gridX - bx - 7 - 30), bx + 7 + 24, base);
+      } else { doc.line(bx + 7, y0 + lh - 2, gridX - 6, y0 + lh - 2); }
+    }
     doc.setFontSize(7.5); doc.setFont('helvetica', 'normal'); doc.setTextColor(...grey);
     const prev = i ? (g.shifts[i - 1].lineup || []) : null;
     const change = !prev ? 'Starters' : (() => { const inn = lu.filter((x) => !prev.includes(x)).map((x) => byId[x].name), out = prev.filter((x) => byId[x] && !lu.includes(x)).map((x) => byId[x].name); return !inn.length ? 'No change' : inn.length >= lu.length ? 'Whole group changes' : 'In: ' + inn.join(', ') + '   Out: ' + out.join(', '); })();
-    doc.text(fitText(change, gx - 14), bx + 7, by + boxH - (g.shifts[i].note ? 15 : 6));
-    if (g.shifts[i].note) { doc.setTextColor(...ink); doc.text(fitText('Note: ' + g.shifts[i].note, gx - 14), bx + 7, by + boxH - 5); }
+    if (lu.length) doc.text(fitText(change, gx - 14), bx + 7, by + boxH - (g.shifts[i].note ? 12 : 4));
+    if (g.shifts[i].note) { doc.setTextColor(...ink); doc.text(fitText('Note: ' + g.shifts[i].note, gx - 14), bx + 7, by + boxH - 4); }
   }
   // Player table
   let ty = gy + periods * (boxH + gap) + 12;
   const counts = CC.shiftCounts(g, present, false);
   const order = present.slice().sort((a, b) => (parseInt(byId[a].number, 10) || 0) - (parseInt(byId[b].number, 10) || 0));
   const foot = 30, rowH = Math.min(13, (H - M - foot - ty - 14) / Math.max(1, order.length));
-  const colNum = M + 4, colName = M + 26, colPos = M + 94, colDots = M + 144, dotW = 18, colTot = colDots + N * dotW + 14, colAP = colTot + 34, colCmt = colAP + (apOn ? 40 : 0);
+  const colNum = M + 4, colName = M + 26, colDots = M + 110, dotW = 18, colTot = colDots + N * dotW + 14, colAP = colTot + 34, colCmt = colAP + (apOn ? 40 : 0);
   doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(...ink); doc.text('Players', M, ty); ty += 12;
   doc.setFontSize(7.5); doc.setTextColor(...grey);
-  doc.text('#', colNum, ty); doc.text('Player', colName, ty); doc.text('Pos', colPos, ty);
+  doc.text('#', colNum, ty); doc.text('Player', colName, ty);
   for (let i = 0; i < N; i++) doc.text(pname + (Math.floor(i / spq) + 1) + (spq > 1 ? String.fromCharCode(97 + (i % spq)) : ''), colDots + i * dotW + dotW / 2, ty, { align: 'center' });
   doc.text('Shifts', colTot, ty, { align: 'center' }); if (apOn) doc.text('All-Play', colAP, ty, { align: 'center' }); doc.text('Comment', colCmt, ty);
   ty += 4;
@@ -3293,8 +3441,8 @@ async function exportPlanPDF(g, mode) {
     if (r % 2 === 0) { doc.setFillColor(243, 245, 248); doc.rect(M, y, W - 2 * M, rowH, 'F'); }
     const by = y + rowH * 0.7;
     doc.setFontSize(8.5); doc.setFont('helvetica', 'bold'); doc.setTextColor(...ink);
-    doc.text(String(p.number), colNum, by); doc.text(fitText(p.name, 66), colName, by);
-    doc.setFont('helvetica', 'normal'); doc.setTextColor(...grey); doc.text(fitText(CC.posLabel(p), 48), colPos, by);
+    doc.text(String(p.number), colNum, by); doc.text(fitText(p.name, 76), colName, by);
+    doc.setFont('helvetica', 'normal');
     for (let i = 0; i < N; i++) {
       const cx = colDots + i * dotW + dotW / 2;
       if (apOn && CC.isAllPlayShift(g, i)) { doc.setFillColor(255, 236, 222); doc.rect(cx - dotW / 2, y, dotW, rowH, 'F'); }
@@ -3306,7 +3454,13 @@ async function exportPlanPDF(g, mode) {
   });
   doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...grey);
   const fy = H - M - 8;
-  if (apOn) doc.text(fitText(ap.league.name + ' All-Play: at least ' + ap.min + ' of the 4 half-periods in Q1 and Q3 (shaded). ' + (ap.ok ? 'This plan follows the rules.' : 'Check this plan: it has All-Play problems.'), W - 2 * M), M, fy - 11);
+  if (apOn) {
+    // Shifts left empty on purpose (like Q4) aren't rule problems; say they're not planned yet.
+    const emptyQ = [...new Set(ap.size.filter((x) => x.n === 0).map((x) => pname + (Math.floor(x.s / spq) + 1)))];
+    const fine = !ap.issues.length && !ap.size.some((x) => x.n > 0) && !ap.few;
+    const verdict = fine ? 'This plan follows the rules.' + (emptyQ.length ? ' ' + emptyQ.join(', ') + ' not planned yet.' : '') : 'Check this plan: it has All-Play problems.';
+    doc.text(fitText(ap.league.name + ' All-Play: at least ' + ap.min + ' of the 4 half-periods in Q1 and Q3 (shaded). ' + verdict, W - 2 * M), M, fy - 11);
+  }
   doc.text('Courts for each shift are in the full game plan.', M, fy);
   doc.setProperties({ title: title + ' · coach sheet' });
   const blob1 = doc.output('blob');

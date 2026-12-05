@@ -193,10 +193,13 @@ function ReviewTab({ gameId, setGameId }) {
   const s = useStore();
   const [scope, setScope] = useState('game');
   const tracked = (g) => g.status !== 'plan' || (g.events || []).length;
-  const g = s.games[gameId] && tracked(s.games[gameId]) ? s.games[gameId] : sortedGames().find(tracked);
+  // Games played without live stats still show here, so the coach can rate each group.
+  const played = (g) => tracked(g) || ((g.date || '') <= todayISO() && (g.shifts || []).some((t) => (t.lineup || []).length));
+  const g = s.games[gameId] && played(s.games[gameId]) ? s.games[gameId] : sortedGames().find(played);
   const season = useMemo(() => CC.analyzeSeason(Object.values(s.games)), [s.games]);
   const byId = rosterById();
-  if (!g) return html`<section class="tab-page"><h1 class="display">Review</h1><div class="empty">Track a game on Game day and the review shows up here.</div></section>`;
+  if (!g) return html`<section class="tab-page"><h1 class="display">Review</h1><div class="empty">After a game with a rotation, you can rate each group here. Track the game on Game day to get stats too.</div></section>`;
+  const hasStats = tracked(g), showStats = scope === 'game' ? hasStats : season.games.length > 0;
   const A = CC.analyzeGame(g.status === 'final' ? g : { ...g, status: 'live' });
   const result = A.us > A.them ? 'Win' : A.us < A.them ? 'Loss' : 'Tie';
   const L = scope === 'game' ? A.lineups.map((x) => ({ ...x, n: x.shifts.length })) : season.lineups.map((x) => ({ ...x, n: x.shifts }));
@@ -211,15 +214,18 @@ function ReviewTab({ gameId, setGameId }) {
   const fair = CC.shiftCounts(g, (g.present || []).filter((id) => byId[id]), true);
   const fv = Object.values(fair);
   return html`<section class="tab-page">
-    <div class="page-head"><div><h1 class="display">${scope === 'game' ? 'vs ' + g.opponent : 'Season review'}</h1><p class="muted">${scope === 'game' ? fmtDate(g.date) + (g.status === 'final' ? '' : ' · in progress') : season.games.length + ' tracked games · ' + season.record.w + '-' + season.record.l + (season.record.t ? '-' + season.record.t : '')}</p></div>
+    <div class="page-head"><div><h1 class="display">${scope === 'game' ? 'vs ' + g.opponent : 'Season review'}</h1><p class="muted">${scope === 'game' ? fmtDate(g.date) + (!hasStats ? ' · no stats tracked' : g.status === 'final' ? '' : ' · in progress') : season.games.length + ' tracked games · ' + season.record.w + '-' + season.record.l + (season.record.t ? '-' + season.record.t : '')}</p></div>
       <div class="row gap wrap"><div class="seg two"><button class=${'seg-btn' + (scope === 'game' ? ' on' : '')} onClick=${() => setScope('game')}>This game</button><button class=${'seg-btn' + (scope === 'season' ? ' on' : '')} onClick=${() => setScope('season')}>Season</button></div>
-      ${scope === 'game' ? html`<${GamePicker} gameId=${g.id} setGameId=${setGameId} filter=${tracked} />` : null}</div></div>
-    ${scope === 'game' ? html`<div class="summary-strip">
+      ${scope === 'game' ? html`<${GamePicker} gameId=${g.id} setGameId=${setGameId} filter=${played} />` : null}</div></div>
+    ${scope === 'game' && hasStats ? html`<div class="summary-strip">
       <div class=${'result ' + result.toLowerCase()}><span class="display big">${A.us}–${A.them}</span><span>${result}</span></div>
       <div class="quarters">${A.byQuarter.map((q, i) => html`<div class="qbox"><span class="muted small">${(g.quarters || 4) === 2 ? 'H' : 'Q'}${i + 1}</span><b>${q.us}–${q.them}</b></div>`)}</div>
       <div class=${'fair-mini ' + (fv.length && Math.max(...fv) - Math.min(...fv) <= 1 ? 'good' : 'warn')}><span class="muted small">Playing time</span><b>${fv.length ? (Math.min(...fv) === Math.max(...fv) ? fv[0] + ' shifts each' : Math.min(...fv) + '–' + Math.max(...fv) + ' shifts') : '–'}</b></div>
     </div>
     <div class="panel"><${ShiftChart} g=${g} A=${A} /></div>` : null}
+    ${scope === 'game' ? html`<${RateGroups} g=${g} />` : null}
+    <${FitReport} games=${scope === 'game' ? [g] : Object.values(s.games)} scope=${scope} />
+    ${showStats ? html`
     <div class="review-grid">
       <div class="panel">
         <h2>Which groups worked</h2>
@@ -246,8 +252,63 @@ function ReviewTab({ gameId, setGameId }) {
         })}</tr>`; })}</tbody></table></div>
       ${scope === 'game' && A.teamUnassigned ? html`<p class="small muted">${A.teamUnassigned} team points weren't credited to a player.</p>` : null}
     </div>
-    <${PlaysReview} games=${scope === 'game' ? [g] : season.games} title=${scope === 'game' ? 'Plays this game' : 'Which plays work'} />
-    ${scope === 'game' ? html`<${AIReview} g=${g} A=${A} season=${season} />` : null}
-    ${scope === 'game' ? html`<${ParentRecap} g=${g} A=${A} season=${season} />` : null}
+    <${PlaysReview} games=${scope === 'game' ? [g] : season.games} title=${scope === 'game' ? 'Plays this game' : 'Which plays work'} />` : null}
+    ${scope === 'game' && hasStats ? html`<${AIReview} g=${g} A=${A} season=${season} />` : null}
+    ${scope === 'game' && hasStats ? html`<${ParentRecap} g=${g} A=${A} season=${season} />` : null}
   </section>`;
+}
+
+/* ---------- the coach rates each group after a game ---------- */
+function RateGroups({ g }) {
+  const byId = rosterById(), N = CC.nShifts(g), rows = [];
+  for (let i = 0; i < N; i++) { const lu = CC.lineupOf(g, i).filter((id) => byId[id]); if (lu.length) rows.push([i, lu]); }
+  const rated = rows.filter(([i]) => g.shifts[i].rating).length;
+  const upd = (i, f) => Store.change((st) => { f(st.games[g.id].shifts[i]); }, [g.id]);
+  const rate = (i, v) => upd(i, (t) => { if (t.rating === v) delete t.rating; else t.rating = v; });
+  const mark = (i, id) => upd(i, (t) => { const f = { ...(t.fit || {}) }; f[id] = f[id] > 0 ? -1 : f[id] < 0 ? 0 : 1; if (!f[id]) delete f[id]; t.fit = f; });
+  const note = (i, v) => upd(i, (t) => { const x = String(v || '').trim().slice(0, 200); if (x) t.rnote = x; else delete t.rnote; });
+  return html`<div class="panel">
+    <div class="panel-head"><h2>Rate each group</h2><span class="small muted">${rated} of ${rows.length} rated</span></div>
+    <p class="small muted">How did each group play together? Tap a player once for a good fit (✓) in that group, twice for not a fit (✕), three times to clear. Only you see this.</p>
+    <div class="rate-list">${rows.map(([i, lu]) => { const t = g.shifts[i], f = t.fit || {}; return html`<div class=${'rate-row' + (t.rating ? ' r' + t.rating : '')} key=${i}>
+      <div class="rate-head"><b>${CC.shiftLabel(g, i, true)}</b>
+        <div class="rate-btns" role="group" aria-label=${'Rate ' + CC.shiftLabel(g, i, true)}>${CC.GROUP_RATINGS.map((r) => html`<button type="button" class=${'rate-btn ' + r.k + (t.rating === r.v ? ' on' : '')} aria-pressed=${t.rating === r.v} onClick=${() => rate(i, r.v)}>${r.label}</button>`)}</div></div>
+      <div class="fit-chips">${lu.map((id) => html`<button type="button" class=${'fit-chip' + (f[id] > 0 ? ' good' : f[id] < 0 ? ' bad' : '')} aria-label=${byId[id].name + (f[id] > 0 ? ': good fit' : f[id] < 0 ? ': not a fit' : '')} onClick=${() => mark(i, id)}><${Avatar} p=${byId[id]} size=${26} /><span>${byId[id].name}</span>${f[id] ? html`<b class="fit-mark">${f[id] > 0 ? '✓' : '✕'}</b>` : null}</button>`)}</div>
+      <input class="tip-input" key=${i + ':' + (t.rnote || '')} value=${t.rnote || ''} maxlength="200" placeholder="What worked or didn't (optional)" aria-label=${'Note for ' + CC.shiftLabel(g, i, true)} onChange=${(e) => note(i, e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') e.target.blur(); }} />
+    </div>`; })}</div>
+  </div>`;
+}
+
+function FitReport({ games, scope }) {
+  const byId = rosterById();
+  const R = CC.fitReport(games);
+  if (!R.n) return html`<div class="panel"><h2>Who fits</h2><p class="muted">${scope === 'game' ? 'Rate the groups above and this shows who fits where.' : 'Rate the groups after each game and this builds up over the season.'}</p></div>`;
+  // Firm labels need 3+ rated groups or the coach's own marks; otherwise it's only leaning one way.
+  const verdict = (p) => {
+    const firm = p.n >= 3 || p.good + p.bad > 0;
+    if (p.n < 2 && !firm) return ['early', 'Too early'];
+    if (p.score >= 0.25) return firm ? ['good', 'Good fit'] : ['lean-good', 'Leaning good'];
+    if (p.score <= -0.25) return firm ? ['bad', 'Not a fit yet'] : ['lean-bad', 'Leaning rough'];
+    return ['mixed', 'Mixed'];
+  };
+  const players = Object.values(R.players).filter((p) => byId[p.id]).sort((a, b) => b.score - a.score);
+  const pairs = Object.values(R.pairs).filter((q) => byId[q.ids[0]] && byId[q.ids[1]]);
+  const top = pairs.filter((q) => q.score > 0.15).sort((a, b) => b.score - a.score || b.n - a.n).slice(0, 4);
+  const low = pairs.filter((q) => q.score < -0.15).sort((a, b) => a.score - b.score || b.n - a.n).slice(0, 4);
+  const groups = Object.values(R.groups).filter((G) => G.ids.every((id) => byId[id])).sort((a, b) => b.avg - a.avg || b.n - a.n);
+  const pairRow = (q) => html`<div class="pair-row"><${Faces} ids=${q.ids} size=${28} /><span class="grow">${byId[q.ids[0]].name} + ${byId[q.ids[1]].name}</span><span class="small">${CC.ratingLabel(q.avg)}</span><span class="muted small">${q.n} ${q.n === 1 ? 'group' : 'groups'}</span></div>`;
+  return html`<div class="panel">
+    <h2>Who fits</h2>
+    <p class="small muted">From ${R.n} rated ${R.n === 1 ? 'group' : 'groups'}${scope === 'season' ? ' across the season' : ''}. Each girl's groups are compared with your average rating (${CC.ratingLabel(R.mean)}), and your ✓ and ✕ marks count extra. One game is a first look, so it gets more reliable as you rate more games.</p>
+    <ul class="fit-list">${players.map((p) => { const [k, label] = verdict(p); const pl = byId[p.id]; return html`<li>
+      <${Avatar} p=${pl} size=${34} />
+      <span class="grow"><b>${pl.name}</b>${CC.posLabel(pl) ? html` <span class="muted small">${CC.posLabel(pl)}</span>` : null}
+        <span class="fit-sub">${p.n} ${p.n === 1 ? 'group' : 'groups'} · usually ${CC.ratingLabel(p.avg)}${p.good ? ' · ' + p.good + ' ✓' : ''}${p.bad ? ' · ' + p.bad + ' ✕' : ''}</span></span>
+      <span class=${'fit-tag ' + k}>${label}</span></li>`; })}</ul>
+    ${top.length || low.length ? html`<div class="pairs">
+      ${top.length ? html`<div><span class="eyebrow good-text">Pairs you rated well</span>${top.map(pairRow)}</div>` : null}
+      ${low.length ? html`<div><span class="eyebrow warn-text">Pairs to split up for now</span>${low.map(pairRow)}</div>` : null}
+    </div>` : null}
+    ${groups.length ? html`<div class="fit-groups"><span class="eyebrow">Groups you rated</span>${groups.slice(0, 8).map((G) => html`<div class="pair-row group-row"><span class="small"><b>${scope === 'game' ? G.at.map((x) => CC.shiftLabel(x.g, x.i)).join(', ') : G.n + (G.n === 1 ? ' shift' : ' shifts')}</b></span><${Faces} ids=${G.ids} size=${24} /><span class="grow small muted">${G.notes[0] ? '"' + G.notes[0] + '"' : ''}</span><span class=${'fit-tag ' + (G.avg >= 3 ? 'good' : G.avg < 2 ? 'bad' : 'mixed')}>${CC.ratingLabel(G.avg)}</span>${G.n > 1 ? html`<span class="muted small">×${G.n}</span>` : null}</div>`)}</div>` : null}
+  </div>`;
 }

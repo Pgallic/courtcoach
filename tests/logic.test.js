@@ -188,4 +188,20 @@ test('positions: the point guard takes the point in the formation', () => {
   assert.strictEqual(spots[five[4].id].role, 'handler');
 });
 
+// ---------- group ratings ----------
+test('fit report: ratings and fit marks find good and bad fits and pairs', () => {
+  const ids = P(0, 1, 2, 3, 4, 5, 6, 7, 8, 9);
+  const rot = [P(0, 1, 2, 3, 4), P(5, 6, 7, 8, 9), P(0, 1, 5, 6, 7), P(2, 3, 4, 8, 9), P(0, 1, 2, 8, 9), P(3, 4, 5, 6, 7), P(0, 1, 3, 5, 9), P(2, 4, 6, 7, 8)];
+  const ratings = [4, 2, 4, 1, 4, 2, 3, 1];
+  const g = gameOf(rot);
+  g.shifts.forEach((t, i) => { t.rating = ratings[i]; });
+  g.shifts[3].fit = { p2: -1 }; g.shifts[0].fit = { p0: 1 };
+  const R = CC.fitReport([g]);
+  assert.strictEqual(R.n, 8);
+  assert.ok(R.players.p0.score > 0.3, 'p0 should be a good fit');
+  assert.ok(R.players.p8.score < 0, 'p8 should be below average');
+  assert.ok(R.pairs[CC.pairKey('p0', 'p1')].score > R.pairs[CC.pairKey('p8', 'p9')].score);
+  assert.strictEqual(CC.ratingLabel(3.6), 'Great');
+});
+
 console.log(`\n${passed} tests passed`);
